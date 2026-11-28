@@ -9,7 +9,10 @@ GDScript in the live game and profile it. People watch on the **Godot
 Dashboard**: a live view of the game, logs, frame rate over time, and every
 step the agent took with its screenshots, plus CPU and memory use. Runs can be
 limited to weaker hardware (laptop, low-end, potato, or exact cores and
-memory, with an FPS cap) to see how a game copes.
+memory, with an FPS cap) to see how a game copes. Tests share the server
+politely: they're capped as a group, give way to other containers, wait
+while the server is busy, and run at 60 FPS unless asked not to
+([setup](docs/setup.md#sharing-the-server)).
 
 ![A run on the Godot Dashboard](docs/images/run.png)
 

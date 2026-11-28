@@ -1,5 +1,9 @@
 # GPU runs (NVIDIA P4)
 
+**On hold (2026-11-28).** Runs render on the CPU, which is fine for checking
+behaviour. GPU runs come back only if CPU rendering turns out to cost too much
+power. The plan below is kept for then.
+
 Status: **not tested yet on real hardware.** The lab accepts `gpu: "nvidia"`
 when `BMO_GPU=nvidia` is set and asks Docker for one NVIDIA GPU, but the
 runner image still renders through Xvfb, which has no GPU. Expect these steps

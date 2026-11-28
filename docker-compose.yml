@@ -36,6 +36,17 @@ services:
     container_name: bmo-docker
     restart: unless-stopped
     privileged: true # rootless dockerd still needs it to set up its user namespace
+    # Every run lives inside this container, so these caps hold for all runs
+    # together: tests can't take more than this from the rest of the server,
+    # and they give way when something else needs the CPU, disk or memory.
+    cpus: ${BMO_TOTAL_CPUS:-4}
+    mem_limit: ${BMO_DOCKER_MEMORY:-10g}
+    cpu_shares: 256      # a quarter of a normal container's CPU weight
+    blkio_config:
+      weight: 100        # low disk priority
+    oom_score_adj: 500   # if memory runs out, the kernel kills tests first
+    # Keep tests off the cores your other containers use, e.g. "12-19":
+    # cpuset: "12-19"
     devices:
       - /dev/net/tun
     environment:

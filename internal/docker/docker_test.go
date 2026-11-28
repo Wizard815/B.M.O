@@ -20,7 +20,7 @@ func TestDocker_CreateLocksDownRuns(t *testing.T) {
 	}))
 	defer srv.Close()
 	c := NewWithHTTP(srv.URL, srv.Client())
-	id, err := c.Create(context.Background(), Spec{Image: "bmo-runner:x", Ports: []string{"7070/tcp"}, MemoryMB: 512, CPUs: 1.5, GPU: "nvidia"})
+	id, err := c.Create(context.Background(), Spec{Image: "bmo-runner:x", Ports: []string{"7070/tcp"}, MemoryMB: 512, CPUs: 1.5, GPU: "nvidia", CPUShares: 256, OOMScoreAdj: 500})
 	if err != nil || id != "abc" {
 		t.Fatalf("%s %v", id, err)
 	}
@@ -30,6 +30,9 @@ func TestDocker_CreateLocksDownRuns(t *testing.T) {
 	}
 	if host["Memory"].(float64) != 512<<20 || host["NanoCpus"].(float64) != 1.5e9 {
 		t.Errorf("limits wrong: %v", host)
+	}
+	if host["CpuShares"].(float64) != 256 || host["OomScoreAdj"].(float64) != 500 {
+		t.Errorf("run should give way to other containers: %v", host)
 	}
 	if _, ok := host["Binds"]; ok {
 		t.Error("runs must not mount host folders")

@@ -158,7 +158,7 @@ async function listPage() {
       <div><label for="path">Folder with project.godot</label><input id="path" placeholder="(top of repo)"></div>
       <div><label for="gpu">Renderer</label><select id="gpu"><option value="">CPU (software)</option>${info && info.gpu ? `<option value="nvidia">NVIDIA GPU</option>` : ""}</select></div>
       <div><label for="prof">Hardware</label><select id="prof">${(info ? info.profiles : []).map(p => `<option value="${esc(p.name)}">${esc(p.name)} (${esc(p.cpus)} cores, ${Math.round(p.memory_mb/1024*10)/10} GB)</option>`).join("")}</select></div>
-      <div><label for="cap">FPS cap</label><input id="cap" type="number" min="0" max="1000" placeholder="none"></div>
+      <div><label for="cap">FPS cap (-1 = none)</label><input id="cap" type="number" min="-1" max="1000" placeholder="${info && info.budget && info.budget.fps_cap ? info.budget.fps_cap + " (default)" : "none"}"></div>
       <div><button class="primary" type="submit">Start run</button></div>
       <details><summary>Exact limits instead of a preset</summary><div class="grid">
         <div><label for="cpus">CPU cores</label><input id="cpus" type="number" step="0.25" min="0.25" placeholder="e.g. 1.5"></div>
@@ -168,7 +168,7 @@ async function listPage() {
     <p id="sfst" class="status" role="status"></p>
   </section>
   <section class="card"><h2>Runs</h2>
-    <p class="kv">${info ? `<span>Live: <b>${info.active}</b> of ${info.max_runs}</span><span>Godot <b>${esc(info.godot)}</b></span><span>Runs end after <b>${esc(info.idle_life)}</b> idle or <b>${esc(info.max_life)}</b> in all</span><span>MCP for agents: <b>${esc(info.mcp_url)}</b></span>` : ""}</p>
+    <p class="kv">${info ? `<span>Live: <b>${info.active}</b> of ${info.max_runs}</span>${info.budget && info.budget.total_cpus ? `<span>Cores in use: <b>${Number(info.budget.used_cpus).toFixed(1)}</b> of ${Number(info.budget.total_cpus).toFixed(1)}</span>` : ""}${info.budget && info.budget.load_per_core !== undefined ? `<span>Server load: <b>${Number(info.budget.load_per_core).toFixed(2)}</b> per core${info.budget.busy_load ? ` (new runs wait above ${Number(info.budget.busy_load).toFixed(2)})` : ""}</span>` : ""}<span>Godot <b>${esc(info.godot)}</b></span><span>Runs end after <b>${esc(info.idle_life)}</b> idle or <b>${esc(info.max_life)}</b> in all</span><span>MCP for agents: <b>${esc(info.mcp_url)}</b></span>` : ""}</p>
     <div style="overflow-x:auto"><table><thead><tr><th>Run</th><th>State</th><th>Started by</th><th>Frame rate (avg / low)</th><th>Peak CPU / RAM</th><th>Errors</th><th>Steps</th><th>Length</th><th>When</th></tr></thead><tbody id="rows"><tr><td colspan="9" class="muted">Loading…</td></tr></tbody></table></div>
   </section>`;
   $("#sf").onsubmit = async e => {

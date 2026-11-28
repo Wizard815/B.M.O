@@ -16,12 +16,15 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -57,6 +60,12 @@ type Config struct {
 	Keep        int      // finished runs kept on disk with screenshots
 	MaxCPUs     float64  // most CPUs one run may ask for
 	MaxMemoryMB int64    // most memory one run may ask for
+
+	// Keeping runs from slowing the rest of the server.
+	TotalCPUs     float64 // CPU cores all live runs may share; 0 = no budget
+	TotalMemoryMB int64   // memory all live runs may share; 0 = no budget
+	BusyLoad      float64 // no new runs while the server's load per core is above this; 0 = off
+	FPSCap        int     // frame-rate cap for runs that do not set fps_cap; 0 = none
 }
 
 // Profile is a named hardware limit for weaker-machine tests.
@@ -158,19 +167,24 @@ type Manager struct {
 	mu     sync.Mutex
 	active map[string]*live
 	tools  []mcp.Tool
+
+	load func() (perCore float64, ok bool) // the server's 1-minute load per core
 }
 
 type live struct {
+	cpus    float64
+	memMB   int64
 	prev    docker.Usage
 	cancel  context.CancelFunc
 	calls   sync.Mutex
+	pullMu  sync.Mutex // one pull at a time: the watcher and Stop both pull
 	logNext int64
 	perfNxt int64
 }
 
 // NewManager makes a manager and clears runs left from a previous start.
 func NewManager(cfg Config, db *store.Store, dk Docker) *Manager {
-	m := &Manager{cfg: cfg, db: db, dk: dk, active: map[string]*live{}, client: &http.Client{Timeout: 150 * time.Second}}
+	m := &Manager{cfg: cfg, db: db, dk: dk, active: map[string]*live{}, client: &http.Client{Timeout: 150 * time.Second}, load: hostLoad}
 	m.tools = defaultTools()
 	var saved []mcp.Tool
 	if ok, _ := db.GetKV("runtime_tools", &saved); ok && len(saved) > 0 {
@@ -253,8 +267,20 @@ func (m *Manager) Start(req StartRequest) (store.Run, error) {
 	if err != nil {
 		return store.Run{}, err
 	}
-	if req.FPSCap < 0 || req.FPSCap > 1000 {
-		return store.Run{}, fmt.Errorf("fps_cap must be from 0 (no cap) to 1000")
+	fps := req.FPSCap
+	if fps < -1 || fps > 1000 {
+		return store.Run{}, fmt.Errorf("fps_cap must be from 1 to 1000, 0 for the lab's default, or -1 for no cap")
+	}
+	if fps == 0 {
+		fps = m.cfg.FPSCap
+	}
+	if fps < 0 {
+		fps = 0
+	}
+	if m.cfg.BusyLoad > 0 && m.load != nil {
+		if l, ok := m.load(); ok && l > m.cfg.BusyLoad {
+			return store.Run{}, fmt.Errorf("the server is busy (load %.2f per core, limit %.2f, BMO_BUSY_LOAD), so B.M.O is not starting runs that would slow it down; try again in a few minutes", l, m.cfg.BusyLoad)
+		}
 	}
 	m.mu.Lock()
 	n := len(m.active)
@@ -262,16 +288,25 @@ func (m *Manager) Start(req StartRequest) (store.Run, error) {
 		m.mu.Unlock()
 		return store.Run{}, fmt.Errorf("all %d run slots are busy; stop a run (bmo_stop_run) or wait for one to finish", m.cfg.MaxRuns)
 	}
+	usedCPU, usedMem := m.usedLocked()
+	if m.cfg.TotalCPUs > 0 && usedCPU+cpus > m.cfg.TotalCPUs+1e-9 {
+		m.mu.Unlock()
+		return store.Run{}, fmt.Errorf("this run needs %g cores but only %g of the lab's %g are free (BMO_TOTAL_CPUS); pick a smaller profile, or stop a run", cpus, m.cfg.TotalCPUs-usedCPU, m.cfg.TotalCPUs)
+	}
+	if m.cfg.TotalMemoryMB > 0 && usedMem+memMB > m.cfg.TotalMemoryMB {
+		m.mu.Unlock()
+		return store.Run{}, fmt.Errorf("this run needs %d MB but only %d of the lab's %d MB are free (BMO_TOTAL_MEMORY_MB); pick a smaller profile, or stop a run", memMB, m.cfg.TotalMemoryMB-usedMem, m.cfg.TotalMemoryMB)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	r := store.Run{
 		ID: newID(), Label: req.Label, Repo: req.Repo, Ref: req.Ref, Path: req.Path, By: req.By, GPU: req.GPU,
 		Godot: m.cfg.GodotLabel, Status: "queued", Created: time.Now(), LastUsed: time.Now(),
-		Profile: profile, CPUs: cpus, MemoryMB: memMB, FPSCap: req.FPSCap,
+		Profile: profile, CPUs: cpus, MemoryMB: memMB, FPSCap: fps,
 	}
 	if r.Label == "" {
 		r.Label = labelFor(req)
 	}
-	l := &live{cancel: cancel}
+	l := &live{cancel: cancel, cpus: cpus, memMB: memMB}
 	m.active[r.ID] = l
 	m.mu.Unlock()
 	if err := m.db.PutRun(r); err != nil {
@@ -280,6 +315,50 @@ func (m *Manager) Start(req StartRequest) (store.Run, error) {
 	}
 	go m.launch(ctx, r, l)
 	return r, nil
+}
+
+// usedLocked is the cores and memory live runs hold. m.mu must be held.
+func (m *Manager) usedLocked() (float64, int64) {
+	var c float64
+	var mem int64
+	for _, l := range m.active {
+		c += l.cpus
+		mem += l.memMB
+	}
+	return c, mem
+}
+
+// Budget is what live runs hold and what the lab allows in all.
+func (m *Manager) Budget() map[string]any {
+	m.mu.Lock()
+	c, mem := m.usedLocked()
+	m.mu.Unlock()
+	b := map[string]any{"used_cpus": c, "used_memory_mb": mem, "total_cpus": m.cfg.TotalCPUs,
+		"total_memory_mb": m.cfg.TotalMemoryMB, "busy_load": m.cfg.BusyLoad, "fps_cap": m.cfg.FPSCap}
+	if m.load != nil {
+		if l, ok := m.load(); ok {
+			b["load_per_core"] = math.Round(l*100) / 100
+		}
+	}
+	return b
+}
+
+// hostLoad reads the 1-minute load average. /proc/loadavg is not namespaced,
+// so inside the lab's container it is still the whole server's load.
+func hostLoad() (float64, bool) {
+	b, err := os.ReadFile("/proc/loadavg")
+	if err != nil {
+		return 0, false
+	}
+	f := strings.Fields(string(b))
+	if len(f) == 0 {
+		return 0, false
+	}
+	l, err := strconv.ParseFloat(f[0], 64)
+	if err != nil {
+		return 0, false
+	}
+	return l / float64(runtime.NumCPU()), true
 }
 
 func labelFor(req StartRequest) string {
@@ -341,6 +420,9 @@ func (m *Manager) launch(ctx context.Context, r store.Run, l *live) {
 		Name: "bmo-run-" + r.ID, Image: m.cfg.RunnerImage, Env: env,
 		Labels: map[string]string{"bmo.run": r.ID}, Ports: []string{"7070/tcp", "6080/tcp"},
 		BindIP: m.cfg.BindIP, MemoryMB: r.MemoryMB, CPUs: r.CPUs, PidsMax: 2048, GPU: r.GPU, Network: m.cfg.Network,
+		// Runs give way: lower CPU weight than other containers, and the
+		// kernel's OOM killer picks a run before anything else.
+		CPUShares: 256, OOMScoreAdj: 500,
 	}
 	id, err := m.dk.Create(ctx, spec)
 	if err != nil {
@@ -600,6 +682,8 @@ func (m *Manager) pull(ctx context.Context, r store.Run, l *live) {
 	if r.RunnerURL == "" {
 		return
 	}
+	l.pullMu.Lock()
+	defer l.pullMu.Unlock()
 	var lg struct {
 		Lines []struct {
 			At   int64  `json:"at"`

@@ -52,7 +52,13 @@ Start the run with a `profile`, or exact `cpus` and `memory_mb`:
 | `potato` | half a core | 1 GB |
 
 `fps_cap` sets Godot's `max_fps` in the run's copy of the project, e.g. 30
-to see how the game plays locked at 30.
+to see how the game plays locked at 30. Runs without `fps_cap` get the lab's
+default cap (`BMO_FPS_CAP`, 60) to save power; pass `fps_cap: -1` to measure
+the top frame rate.
+
+The lab shares the server, so a start can be refused when the server is busy
+or the lab's cores are all held by other runs. The message says which. Pick a
+smaller profile, stop a run you're done with, or try again in a few minutes.
 
 What the limits do: Docker caps the CPU time and memory the run may use, so
 the game gets less of the Xeon, and is killed if it goes over the memory

@@ -129,6 +129,9 @@ type Spec struct {
 	PidsMax  int64
 	GPU      string // "", or "nvidia" to request the NVIDIA runtime's GPUs
 	Network  string // "" = the daemon's default bridge
+
+	CPUShares   int64 // CPU weight against other containers (Docker's default is 1024); 0 = default
+	OOMScoreAdj int   // higher = killed first when memory runs out; 0 = default
 }
 
 type portBinding struct {
@@ -156,6 +159,12 @@ func (c *Client) Create(ctx context.Context, s Spec) (string, error) {
 	}
 	if s.PidsMax > 0 {
 		host["PidsLimit"] = s.PidsMax
+	}
+	if s.CPUShares > 0 {
+		host["CpuShares"] = s.CPUShares
+	}
+	if s.OOMScoreAdj != 0 {
+		host["OomScoreAdj"] = s.OOMScoreAdj
 	}
 	if s.Network != "" {
 		host["NetworkMode"] = s.Network

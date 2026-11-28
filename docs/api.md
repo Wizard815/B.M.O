@@ -13,7 +13,7 @@ routes; changing anything needs `BMO_TOKEN`.
 | `GET /api/runs/{id}/shots/{n}` | Screenshot PNG |
 | `POST /api/runs` | Start a run: `{"repo","ref","path","label","gpu","profile","cpus","memory_mb","fps_cap"}` |
 | `POST /api/runs/{id}/stop` | End a run |
-| `GET /api/info` | Runner image, limits, live runs, MCP address |
+| `GET /api/info` | Runner image, limits, live runs, MCP address, and `budget`: cores and memory held by live runs out of the totals, server load per core, busy limit, default FPS cap |
 | `POST /mcp` | The MCP endpoint (see [agents.md](agents.md)) |
 
 ## Overseer

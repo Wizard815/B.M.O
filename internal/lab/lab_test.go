@@ -116,6 +116,15 @@ func setup(t *testing.T, cfg Config) (*Manager, *fakeDocker, http.Handler) {
 	}
 	fd := &fakeDocker{port: port}
 	m := NewManager(cfg, db, fd)
+	t.Cleanup(func() {
+		// End live runs before the temp folder goes, so nothing is still writing.
+		for _, id := range m.ActiveIDs() {
+			_, _ = m.Stop(id, "test over")
+		}
+		for i := 0; i < 100 && len(m.ActiveIDs()) > 0; i++ {
+			time.Sleep(20 * time.Millisecond)
+		}
+	})
 	w := &Web{M: m, MCP: &MCPServer{M: m, PublicURL: "http://bmo.test"}, Cfg: cfg}
 	return m, fd, w.Handler()
 }
@@ -383,9 +392,68 @@ func TestLab_HardwareProfilesLimitTheRun(t *testing.T) {
 	if err != nil || r.Profile != "custom" || r.CPUs != 1.5 || r.MemoryMB != 4096 {
 		t.Fatalf("override: %+v %v", r, err)
 	}
-	for _, bad := range []StartRequest{{Profile: "supercomputer"}, {CPUs: 16}, {CPUs: 0.1}, {MemoryMB: 100}, {MemoryMB: 99999}, {FPSCap: -1}} {
+	for _, bad := range []StartRequest{{Profile: "supercomputer"}, {CPUs: 16}, {CPUs: 0.1}, {MemoryMB: 100}, {MemoryMB: 99999}, {FPSCap: -2}, {FPSCap: 1001}} {
 		if _, err := m.Start(bad); err == nil {
 			t.Errorf("%+v should be refused", bad)
+		}
+	}
+}
+
+func TestLab_RunsGiveWayToTheServer(t *testing.T) {
+	m, fd, _ := setup(t, Config{MaxRuns: 5, TotalCPUs: 3, TotalMemoryMB: 6144, FPSCap: 60})
+	r, err := m.Start(StartRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.FPSCap != 60 {
+		t.Fatalf("runs without fps_cap should get the lab's cap, got %d", r.FPSCap)
+	}
+	if _, err := m.Start(StartRequest{Profile: "laptop"}); err == nil || !strings.Contains(err.Error(), "BMO_TOTAL_CPUS") {
+		t.Fatalf("2 more cores on a 3-core budget with 2 used should be refused, got %v", err)
+	}
+	if _, err := m.Start(StartRequest{CPUs: 1, MemoryMB: 4096}); err == nil || !strings.Contains(err.Error(), "BMO_TOTAL_MEMORY_MB") {
+		t.Fatalf("memory over the budget should be refused, got %v", err)
+	}
+	r2, err := m.Start(StartRequest{Profile: "potato", FPSCap: -1})
+	if err != nil {
+		t.Fatalf("a potato run fits the budget: %v", err)
+	}
+	if r2.FPSCap != 0 {
+		t.Fatalf("fps_cap -1 should mean no cap, got %d", r2.FPSCap)
+	}
+	b := m.Budget()
+	if b["used_cpus"].(float64) != 2.5 || b["used_memory_mb"].(int64) != 5120 {
+		t.Fatalf("budget: %v", b)
+	}
+
+	m.cfg.BusyLoad = 0.8
+	m.load = func() (float64, bool) { return 1.3, true }
+	if _, err := m.Start(StartRequest{Profile: "potato"}); err == nil || !strings.Contains(err.Error(), "busy") {
+		t.Fatalf("a busy server should refuse new runs, got %v", err)
+	}
+	m.load = func() (float64, bool) { return 0.2, true }
+	if _, err := m.Start(StartRequest{CPUs: 0.25, MemoryMB: 512}); err != nil {
+		t.Fatalf("a quiet server should take the run: %v", err)
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		fd.mu.Lock()
+		n := len(fd.created)
+		fd.mu.Unlock()
+		if n > 0 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	fd.mu.Lock()
+	defer fd.mu.Unlock()
+	if len(fd.created) == 0 {
+		t.Fatal("no run container created")
+	}
+	for _, s := range fd.created {
+		if s.CPUShares == 0 || s.CPUShares >= 1024 || s.OOMScoreAdj <= 0 {
+			t.Errorf("runs should have low CPU weight and be killed first: %+v", s)
 		}
 	}
 }

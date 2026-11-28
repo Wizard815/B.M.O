@@ -83,8 +83,13 @@ func main() {
 		GitToken:    env("BMO_GIT_TOKEN", ""),
 		GitHosts:    list("BMO_GIT_TOKEN_HOSTS"),
 		Keep:        envInt("BMO_KEEP_RUNS", 200),
-		MaxCPUs:     envFloat("BMO_RUN_MAX_CPUS", 8),
-		MaxMemoryMB: int64(envInt("BMO_RUN_MAX_MEMORY_MB", 16384)),
+		MaxCPUs:     envFloat("BMO_RUN_MAX_CPUS", 4),
+		MaxMemoryMB: int64(envInt("BMO_RUN_MAX_MEMORY_MB", 8192)),
+
+		TotalCPUs:     envFloat("BMO_TOTAL_CPUS", 4),
+		TotalMemoryMB: int64(envInt("BMO_TOTAL_MEMORY_MB", 8192)),
+		BusyLoad:      envFloat("BMO_BUSY_LOAD", 0.8),
+		FPSCap:        envInt("BMO_FPS_CAP", 60),
 	}
 	if cfg.Token == "" && !cfg.Open {
 		log.Fatal("set BMO_TOKEN (a long random string). Agents send it as a Bearer token and you log in to the dashboard with it. BMO_OPEN=1 runs with no login, for a local demo only.")

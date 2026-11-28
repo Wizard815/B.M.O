@@ -28,7 +28,7 @@ Workflow:
 2. run_project (add profiling: true to measure), then take_screenshot, get_ui_elements, simulate_input, run_script, get_debug_output, profile_project. Headless editing tools (create_scene, add_node, validate, ...) work too and change only the run's copy of the project.
 3. bmo_run_report for errors, frame rate and steps; bmo_stop_run when done. Idle runs end by themselves.
 
-projectPath is always the run's project, so leave it out. Every runtime tool takes an optional run_id; without it the call goes to your current run. Frame rates come from software rendering unless the run was started with gpu: "nvidia". To test a weaker machine, start the run with profile (laptop, low-end, potato) or cpus and memory_mb, and fps_cap to lock the frame rate.`
+projectPath is always the run's project, so leave it out. Every runtime tool takes an optional run_id; without it the call goes to your current run. Frame rates come from software rendering unless the run was started with gpu: "nvidia". To test a weaker machine, start the run with profile (laptop, low-end, potato) or cpus and memory_mb, and fps_cap to lock the frame rate. Runs are capped at the lab's default frame rate (usually 60) unless you pass fps_cap: -1. The lab shares the server with other work: if a start is refused because the server is busy or the lab's CPU budget is used up, pick a smaller profile, stop a finished run, or try again later.`
 
 func obj(props map[string]any, required ...string) json.RawMessage {
 	s := map[string]any{"type": "object", "properties": props}
@@ -60,7 +60,7 @@ func LabTools() []mcp.Tool {
 					"description": "Hardware limit, to see how the game copes on a weaker machine: server (default), desktop (4 cores, 8 GB), laptop (2 cores, 4 GB), low-end (1 core, 2 GB), potato (half a core, 1 GB). Limits CPU time and memory; it does not slow the graphics card."},
 				"cpus":      map[string]any{"type": "number", "description": "Exact CPU cores instead of a profile, e.g. 1.5."},
 				"memory_mb": map[string]any{"type": "integer", "description": "Exact memory limit in MB instead of a profile. The game is killed if it goes over."},
-				"fps_cap":   map[string]any{"type": "integer", "description": "Cap the game's frame rate (Godot's max_fps), e.g. 30. 0 = no cap."},
+				"fps_cap":   map[string]any{"type": "integer", "description": "Cap the game's frame rate (Godot's max_fps), e.g. 30. Leave out for the lab's default cap (usually 60, to save power); -1 for no cap, when you need the top frame rate."},
 			}),
 		},
 		{

@@ -19,8 +19,13 @@ All settings are environment variables, usually in `.env`.
 | `BMO_MAX_RUNS` | `3` | Live runs at once |
 | `BMO_RUN_CPUS` | `2` | CPUs per run |
 | `BMO_RUN_MEMORY_MB` | `4096` | Memory per run |
-| `BMO_RUN_MAX_CPUS` | `8` | Most CPUs a run may ask for |
-| `BMO_RUN_MAX_MEMORY_MB` | `16384` | Most memory a run may ask for |
+| `BMO_RUN_MAX_CPUS` | `4` | Most CPUs a run may ask for |
+| `BMO_RUN_MAX_MEMORY_MB` | `8192` | Most memory a run may ask for |
+| `BMO_TOTAL_CPUS` | `4` | Cores all live runs may hold together; a run that doesn't fit is refused. The compose file also caps `bmo-docker` at this many cores. `0` = no budget |
+| `BMO_TOTAL_MEMORY_MB` | `8192` | Memory all live runs may hold together. `0` = no budget |
+| `BMO_DOCKER_MEMORY` | `10g` | Hard memory cap on `bmo-docker` (compose only). Keep it above `BMO_TOTAL_MEMORY_MB` plus about 1 GB for Docker itself |
+| `BMO_BUSY_LOAD` | `0.8` | No new runs while the server's 1-minute load per core is above this. `0` = off |
+| `BMO_FPS_CAP` | `60` | Frame-rate cap for runs that don't set `fps_cap`, so an idle game doesn't spin the CPU. `0` = no cap |
 | `BMO_IDLE_LIFE` | `15m` | A run with no tool calls for this long ends |
 | `BMO_MAX_LIFE` | `60m` | No run lives longer than this |
 | `BMO_KEEP_RUNS` | `200` | Screenshots are kept for this many recent runs; older runs keep their logs and numbers |

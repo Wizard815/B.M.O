@@ -24,6 +24,7 @@ You, in a browser ────────────────────�
                                  ├─ run: Godot + Xvfb + noVNC + MCP Runtime
                                  └─ run: ...            (deleted when done)
 Overseer ── reads /api/runs with a read-only token
+Forgejo ── runs-on: godot jobs ──> forgebot-3 (optional) ──> jobs in bmo-docker
 ```
 
 - `cmd/bmo`: the lab. Clones the project, starts a run container, passes
@@ -34,6 +35,9 @@ Overseer ── reads /api/runs with a read-only token
   calls, nodes and memory twice a second) and turns on Godot's file log, then
   keeps Godot MCP Runtime going.
 - `runner/`: the runner image, the probe and a small demo game.
+- `forgebot-3` (optional, `docker compose --profile runner`): a Forgejo
+  Actions runner whose `runs-on: godot` jobs run in `bmo-docker` with Godot,
+  see [docs/forgejo-runner.md](docs/forgejo-runner.md).
 
 The lab only talks to its own Docker sidecar (`bmo-docker`), never to
 Unraid's Docker socket, so a run cannot see or touch your other containers.
@@ -57,6 +61,7 @@ with no repo to try the demo game. Then connect an agent: see
 - [docs/agents.md](docs/agents.md): connect Hermes, Claude Code, Studio and Forgejo CI
 - [docs/config.md](docs/config.md): every `BMO_*` setting
 - [docs/gpu.md](docs/gpu.md): real frame rates on the NVIDIA P4
+- [docs/forgejo-runner.md](docs/forgejo-runner.md): B.M.O as a Forgejo runner for game repos
 - [docs/api.md](docs/api.md): the HTTP API (for Overseer)
 
 ## Frame rates

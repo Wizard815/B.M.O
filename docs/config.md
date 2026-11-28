@@ -26,6 +26,16 @@ All settings are environment variables, usually in `.env`.
 | `BMO_GIT_TOKEN` | empty | Read-only token for private repos |
 | `BMO_GIT_TOKEN_HOSTS` | empty | Hosts the token is sent to; it is never sent anywhere else |
 | `BMO_GPU` | empty | `nvidia` allows GPU runs; see [gpu.md](gpu.md) |
+| `BMO_GPU_STATUS_URL` | empty | gpu-status endpoint; GPU runs only start while it reports the NVIDIA card free. Empty = no check |
+
+Compose and script settings (read by `docker-compose.yml` and the scripts, not the lab):
+
+| Variable | Default | What it does |
+| --- | --- | --- |
+| `BMO_DIR` | `/mnt/cache/appdata/bmo` | Where the database and screenshots (`data/`), `bmo-docker`'s images and runs (`docker/`) and the runner config (`forgebot/`) live, outside Unraid's `docker.img` |
+| `BMO_RUN_DNS` | `8.8.8.8` | DNS server for containers inside `bmo-docker`; set it to your LAN DNS so local names resolve |
+| `BMO_PORT` | `8070` | Port the dashboard is published on |
+| `BMO_FORGEBOT_*`, `BMO_FORGEJO_*` | see [forgejo-runner.md](forgejo-runner.md) | The optional Forgejo runner |
 
 The token goes in a one-off git header, never in a URL, and is scrubbed from
 error messages. Give B.M.O a read-only token: it only ever clones.

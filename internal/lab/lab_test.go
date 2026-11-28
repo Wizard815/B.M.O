@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -288,6 +289,33 @@ func TestLab_RunSlotsAndGPUAreLimited(t *testing.T) {
 	}
 	if _, err := m.Start(StartRequest{}); err == nil || !strings.Contains(err.Error(), "slots") {
 		t.Fatalf("second run should find no slot, got %v", err)
+	}
+}
+
+func TestLab_GPURunNeedsAFreeCard(t *testing.T) {
+	busy := true
+	status := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprintf(w, `{"gpus":[{"id":"amd1","name":"MI50 #2","busy":false},{"id":"nvidia","name":"Tesla P4","util":%d,"vram_mib":900,"busy":%t}]}`, map[bool]int{true: 85, false: 0}[busy], busy)
+	}))
+	defer status.Close()
+	m, _, _ := setup(t, Config{MaxRuns: 3, GPU: true, GPUStatusURL: status.URL})
+	if _, err := m.Start(StartRequest{GPU: "nvidia"}); err == nil || !strings.Contains(err.Error(), "busy") {
+		t.Fatalf("a busy P4 must refuse the run, got %v", err)
+	}
+	busy = false
+	if _, err := m.Start(StartRequest{GPU: "nvidia"}); err != nil {
+		t.Fatalf("a free P4 should start the run: %v", err)
+	}
+	if _, err := m.Start(StartRequest{GPU: "nvidia"}); err == nil || !strings.Contains(err.Error(), "one at a time") {
+		t.Fatalf("a second GPU run must be refused, got %v", err)
+	}
+	if _, err := m.Start(StartRequest{}); err != nil {
+		t.Fatalf("CPU runs still start next to a GPU run: %v", err)
+	}
+	status.Close()
+	m2, _, _ := setup(t, Config{MaxRuns: 3, GPU: true, GPUStatusURL: status.URL})
+	if _, err := m2.Start(StartRequest{GPU: "nvidia"}); err == nil || !strings.Contains(err.Error(), "can't read GPU usage") {
+		t.Fatalf("an unreachable status service must refuse GPU runs, got %v", err)
 	}
 }
 

@@ -2,8 +2,18 @@
 # Smoke-test a Godot repo in B.M.O from CI: start a run, launch the game,
 # wait, screenshot, report, stop. Fails when the run logged errors.
 # Usage: BMO_URL=http://host:8070 BMO_TOKEN=... ./scripts/ci-smoke.sh <repo-url> [ref] [path]
-# Needs curl and jq.
+# Needs curl and jq; installs jq first when it runs as root on Debian/Ubuntu or
+# Alpine (Forgejo's default job image has curl but no jq).
 set -euo pipefail
+if ! command -v jq >/dev/null; then
+  if [ "$(id -u)" = 0 ] && command -v apt-get >/dev/null; then
+    apt-get update -qq >/dev/null && apt-get install -y -qq jq >/dev/null
+  elif [ "$(id -u)" = 0 ] && command -v apk >/dev/null; then
+    apk add --no-cache -q jq
+  else
+    echo "ci-smoke.sh needs jq: install it in the job image first." >&2; exit 1
+  fi
+fi
 repo="${1:?repo URL}" ref="${2:-}" path="${3:-}"
 : "${BMO_URL:?set BMO_URL}" "${BMO_TOKEN:?set BMO_TOKEN}"
 sid="" n=0

@@ -16,11 +16,18 @@ Dashboard. Go 1.24, one module, no build step for the page
 | `internal/store` | SQLite: runs, steps, logs, samples |
 | `internal/mcp` | JSON-RPC types and the stdio client |
 | `runner/` | runner Dockerfile, probe script, demo game |
+| `scripts/setup-forgebot.sh` | registers the optional Forgejo runner (forgebot-3, `runs-on: godot`) |
 
 ## Rules
 
 - **Runs never touch Unraid's Docker.** The lab talks only to `bmo-docker`.
-  Never mount the host socket or host folders into runs.
+  Never mount the host socket or host folders into runs. The same goes for
+  forgebot-3's jobs (`docker_host: "-"`, no volumes).
+- **`bmo-docker` listens on its unix socket only.** Keep its compose command
+  starting with `dockerd`; starting it with a flag makes the entrypoint add an
+  unauthenticated `tcp://0.0.0.0:2375` listener.
+- **GPU runs are shared-card aware:** one at a time, and only while
+  `BMO_GPU_STATUS_URL` reports the NVIDIA card free (refuse when it can't be read).
 - **Runs stay locked down:** all capabilities dropped, `no-new-privileges`,
   memory, CPU and process limits, project copied in (never mounted).
 - **The run picks the project.** `projectPath` is forced by the runner; the

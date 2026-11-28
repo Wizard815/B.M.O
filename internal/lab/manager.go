@@ -50,11 +50,15 @@ type Config struct {
 	IdleLife    time.Duration
 	MemoryMB    int64
 	CPUs        float64
-	GPU         bool     // allow gpu: "nvidia" runs
-	RepoHosts   []string // allowed git hosts; empty = any https host
-	GitToken    string
-	GitHosts    []string // hosts GitToken is sent to
-	Keep        int      // finished runs kept on disk with screenshots
+	GPU         bool // allow gpu: "nvidia" runs
+	// GPUStatusURL is a gpu-status endpoint (JSON, see docs/gpu.md). When set,
+	// a GPU run only starts while it reports the NVIDIA card as not busy, so
+	// runs don't fight Plex, Immich or Forgejo's gpu runner for the P4.
+	GPUStatusURL string
+	RepoHosts    []string // allowed git hosts; empty = any https host
+	GitToken     string
+	GitHosts     []string // hosts GitToken is sent to
+	Keep         int      // finished runs kept on disk with screenshots
 }
 
 // Docker is the part of the Docker client the manager uses.
@@ -92,6 +96,7 @@ type Manager struct {
 
 type live struct {
 	cancel  context.CancelFunc
+	gpu     bool
 	calls   sync.Mutex
 	logNext int64
 	perfNxt int64
@@ -178,11 +183,24 @@ func (m *Manager) Start(req StartRequest) (store.Run, error) {
 	if strings.Contains(req.Ref, "..") || strings.HasPrefix(req.Ref, "-") {
 		return store.Run{}, fmt.Errorf("ref %q is not a branch, tag or commit name", req.Ref)
 	}
+	if req.GPU == "nvidia" {
+		if err := m.gpuFree(); err != nil {
+			return store.Run{}, err
+		}
+	}
 	m.mu.Lock()
 	n := len(m.active)
 	if n >= m.cfg.MaxRuns {
 		m.mu.Unlock()
 		return store.Run{}, fmt.Errorf("all %d run slots are busy; stop a run (bmo_stop_run) or wait for one to finish", m.cfg.MaxRuns)
+	}
+	if req.GPU == "nvidia" {
+		for _, a := range m.active {
+			if a.gpu {
+				m.mu.Unlock()
+				return store.Run{}, fmt.Errorf("a GPU run is already live and the P4 runs one at a time; stop it or start this run on the CPU (leave gpu empty)")
+			}
+		}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	r := store.Run{
@@ -192,7 +210,7 @@ func (m *Manager) Start(req StartRequest) (store.Run, error) {
 	if r.Label == "" {
 		r.Label = labelFor(req)
 	}
-	l := &live{cancel: cancel}
+	l := &live{cancel: cancel, gpu: req.GPU == "nvidia"}
 	m.active[r.ID] = l
 	m.mu.Unlock()
 	if err := m.db.PutRun(r); err != nil {
@@ -201,6 +219,47 @@ func (m *Manager) Start(req StartRequest) (store.Run, error) {
 	}
 	go m.launch(ctx, r, l)
 	return r, nil
+}
+
+// gpuFree asks the gpu-status service whether the NVIDIA card is free. With
+// no BMO_GPU_STATUS_URL it allows the run (the one-GPU-run limit still
+// holds). If the service can't be read, the run is refused: better no GPU
+// run than one that collides with a transcode or a CI job.
+func (m *Manager) gpuFree() error {
+	if m.cfg.GPUStatusURL == "" {
+		return nil
+	}
+	c := &http.Client{Timeout: 5 * time.Second}
+	resp, err := c.Get(m.cfg.GPUStatusURL)
+	if err != nil {
+		return fmt.Errorf("can't read GPU usage from BMO_GPU_STATUS_URL (%s): %v; start the run on the CPU instead", m.cfg.GPUStatusURL, err)
+	}
+	defer resp.Body.Close()
+	var st struct {
+		Gpus []struct {
+			ID      string `json:"id"`
+			Name    string `json:"name"`
+			Util    int    `json:"util"`
+			VramMiB int    `json:"vram_mib"`
+			Busy    bool   `json:"busy"`
+		} `json:"gpus"`
+	}
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("GPU usage service answered %s; start the run on the CPU instead", resp.Status)
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&st); err != nil {
+		return fmt.Errorf("GPU usage service sent something unreadable: %v", err)
+	}
+	for _, g := range st.Gpus {
+		if g.ID != "nvidia" {
+			continue
+		}
+		if g.Busy {
+			return fmt.Errorf("the %s is busy right now (%d%% load, %d MiB of memory in use by Plex, Immich, a CI job or another app); try again later or start the run on the CPU", g.Name, g.Util, g.VramMiB)
+		}
+		return nil
+	}
+	return fmt.Errorf("GPU usage service doesn't list the NVIDIA card; start the run on the CPU instead")
 }
 
 func labelFor(req StartRequest) string {

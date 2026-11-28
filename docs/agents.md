@@ -65,7 +65,8 @@ claude mcp add --transport http bmo http://192.168.20.5:8070/mcp \
 A workflow step can call the MCP endpoint with curl. Use a token kept in the
 repo's secrets, never in the workflow file. `scripts/ci-smoke.sh` in this repo
 does a start, run, screenshot, report and stop, and fails the job when the
-report has errors:
+report has errors. It installs `jq` itself when the job runs as root on a
+Debian or Alpine image:
 
 ```yaml
 - name: Smoke test in B.M.O
@@ -74,6 +75,9 @@ report has errors:
     BMO_TOKEN: ${{ secrets.BMO_TOKEN }}
   run: ./scripts/ci-smoke.sh "${{ github.server_url }}/${{ github.repository }}" "${{ github.sha }}"
 ```
+
+B.M.O can also run game jobs itself as a Forgejo runner (`runs-on: godot`),
+inside its own Docker: see [forgejo-runner.md](forgejo-runner.md).
 
 ## Watching
 

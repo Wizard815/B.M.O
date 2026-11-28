@@ -1,0 +1,82 @@
+# Connecting agents
+
+B.M.O is one MCP server for every agent, over streamable HTTP:
+
+- URL: `http://<unraid>:8070/mcp` (or `http://bmo:8070/mcp` from `ai_net`)
+- Header: `Authorization: Bearer <BMO_TOKEN>`
+
+Each agent gets its own session and its own current run, so Hermes and Claude
+Code can test two games at once. The dashboard shows who started each run and
+who made each tool call.
+
+## Tools
+
+B.M.O's own tools:
+
+| Tool | What it does |
+| --- | --- |
+| `bmo_start_run` | Clone `repo` at `ref` (or use the demo game), start a run, wait until it's ready. Optional `path` (folder with `project.godot`), `label`, `gpu: "nvidia"` |
+| `bmo_list_runs` | Recent runs with state, errors and frame rate |
+| `bmo_use_run` | Switch to another live run, e.g. one you started on the dashboard |
+| `bmo_run_report` | Errors and warnings from the logs, frame rate summary, failed calls, screenshot links |
+| `bmo_stop_run` | End the run and delete its container |
+
+Plus every Godot MCP Runtime tool, passed through to the run: `run_project`,
+`take_screenshot`, `simulate_input`, `get_ui_elements`, `run_script`,
+`get_debug_output`, `profile_project`, `start_profiler` / `stop_profiler`,
+`render_movie`, the scene and node editing tools, `validate`, and more.
+`projectPath` is filled in by the run, and each takes an optional `run_id`.
+The editor and project-switching tools are left out.
+
+A typical test:
+
+1. `bmo_start_run` with `repo` and `ref`
+2. `run_project` with `profiling: true`
+3. `get_ui_elements`, `simulate_input`, `take_screenshot`, as many times as needed
+4. `profile_project` for a frame-rate window, `get_debug_output` for errors
+5. `bmo_run_report`, then `bmo_stop_run`
+
+Edits made with the scene tools change only the run's copy of the project.
+Commit real changes to the repo, then start a new run.
+
+## Hermes
+
+In the Hermes profile's `config.yaml`:
+
+```yaml
+mcp_servers:
+  bmo:
+    url: http://192.168.20.5:8070/mcp
+    headers:
+      Authorization: "Bearer <BMO_TOKEN>"
+```
+
+Hermes Studio: MCP page, add a server with the same URL and header.
+
+## Claude Code
+
+```bash
+claude mcp add --transport http bmo http://192.168.20.5:8070/mcp \
+  --header "Authorization: Bearer <BMO_TOKEN>"
+```
+
+## Forgejo CI
+
+A workflow step can call the MCP endpoint with curl. Use a token kept in the
+repo's secrets, never in the workflow file. `scripts/ci-smoke.sh` in this repo
+does a start, run, screenshot, report and stop, and fails the job when the
+report has errors:
+
+```yaml
+- name: Smoke test in B.M.O
+  env:
+    BMO_URL: http://192.168.20.5:8070
+    BMO_TOKEN: ${{ secrets.BMO_TOKEN }}
+  run: ./scripts/ci-smoke.sh "${{ github.server_url }}/${{ github.repository }}" "${{ github.sha }}"
+```
+
+## Watching
+
+Every tool result from `bmo_start_run` carries a `dashboard` link to the run.
+Click inside the live view to take over the keyboard and mouse; agents' input
+goes to the same game, so tell the agent before you play.

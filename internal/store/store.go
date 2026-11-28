@@ -1,0 +1,401 @@
+// Package store keeps every run, its steps, logs and frame-rate samples in
+// SQLite. Screenshots live as PNG files next to the database.
+package store
+
+import (
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"time"
+
+	_ "modernc.org/sqlite"
+)
+
+// Run is one test run.
+type Run struct {
+	ID        string    `json:"id"`
+	Label     string    `json:"label"`
+	Repo      string    `json:"repo"`
+	Ref       string    `json:"ref"`
+	Path      string    `json:"path"`
+	By        string    `json:"by"` // who started it: an MCP client name or "dashboard"
+	GPU       string    `json:"gpu"`
+	Godot     string    `json:"godot"`
+	Status    string    `json:"status"` // queued, starting, running, stopping, done, failed
+	Phase     string    `json:"phase"`  // runner state while starting
+	Error     string    `json:"error"`
+	Container string    `json:"-"`
+	RunnerURL string    `json:"-"`
+	VNCURL    string    `json:"-"`
+	Created   time.Time `json:"created"`
+	Started   time.Time `json:"started"`
+	Ended     time.Time `json:"ended"`
+	LastUsed  time.Time `json:"last_used"`
+
+	// Rolled up as the run goes.
+	Steps     int     `json:"steps"`
+	Errors    int     `json:"errors"`
+	Warnings  int     `json:"warnings"`
+	Shots     int     `json:"shots"`
+	Samples   int     `json:"samples"`
+	AvgFPS    float64 `json:"avg_fps"`
+	MinFPS    float64 `json:"min_fps"`
+	MaxProcMS float64 `json:"max_process_ms"`
+}
+
+// Active reports whether the run still has a container.
+func (r Run) Active() bool {
+	switch r.Status {
+	case "queued", "starting", "running", "stopping":
+		return true
+	}
+	return false
+}
+
+// Step is one tool call made through B.M.O.
+type Step struct {
+	RunID   string    `json:"run_id"`
+	N       int       `json:"n"`
+	At      time.Time `json:"at"`
+	By      string    `json:"by"`
+	Tool    string    `json:"tool"`
+	Args    string    `json:"args"`
+	OK      bool      `json:"ok"`
+	Summary string    `json:"summary"`
+	MS      int64     `json:"ms"`
+	Shot    int       `json:"shot"` // screenshot number, 0 = none
+}
+
+// LogLine is one line of Godot, import, MCP or runner output.
+type LogLine struct {
+	N     int64     `json:"n"`
+	At    time.Time `json:"at"`
+	Src   string    `json:"src"`
+	Level string    `json:"level"` // error, warning, info
+	Text  string    `json:"text"`
+}
+
+// Sample is one probe row.
+type Sample struct {
+	N         int64   `json:"n"`
+	T         float64 `json:"t"`
+	Launch    int     `json:"launch"`
+	FPS       float64 `json:"fps"`
+	ProcessMS float64 `json:"process_ms"`
+	PhysicsMS float64 `json:"physics_ms"`
+	DrawCalls float64 `json:"draw_calls"`
+	Objects   float64 `json:"objects"`
+	Nodes     float64 `json:"nodes"`
+	MemMB     float64 `json:"mem_mb"`
+	VRAMMB    float64 `json:"vram_mb"`
+}
+
+// Store is the database.
+type Store struct{ db *sql.DB }
+
+const schema = `
+CREATE TABLE IF NOT EXISTS runs (
+  id TEXT PRIMARY KEY, label TEXT, repo TEXT, ref TEXT, path TEXT, by TEXT, gpu TEXT, godot TEXT,
+  status TEXT, phase TEXT, error TEXT, container TEXT, runner_url TEXT, vnc_url TEXT,
+  created INTEGER, started INTEGER, ended INTEGER, last_used INTEGER,
+  steps INTEGER DEFAULT 0, errors INTEGER DEFAULT 0, warnings INTEGER DEFAULT 0, shots INTEGER DEFAULT 0,
+  samples INTEGER DEFAULT 0, avg_fps REAL DEFAULT 0, min_fps REAL DEFAULT 0, max_process_ms REAL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS steps (
+  run_id TEXT, n INTEGER, at INTEGER, by TEXT, tool TEXT, args TEXT, ok INTEGER, summary TEXT, ms INTEGER, shot INTEGER,
+  PRIMARY KEY (run_id, n)
+);
+CREATE TABLE IF NOT EXISTS logs (
+  run_id TEXT, n INTEGER, at INTEGER, src TEXT, level TEXT, text TEXT, PRIMARY KEY (run_id, n)
+);
+CREATE TABLE IF NOT EXISTS samples (
+  run_id TEXT, n INTEGER, t REAL, launch INTEGER, fps REAL, process_ms REAL, physics_ms REAL,
+  draw_calls REAL, objects REAL, nodes REAL, mem_mb REAL, vram_mb REAL, PRIMARY KEY (run_id, n)
+);
+CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT);
+`
+
+// Open opens (and creates) the database at path.
+func Open(path string) (*Store, error) {
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(on)")
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec(schema); err != nil {
+		return nil, fmt.Errorf("schema: %w", err)
+	}
+	return &Store{db: db}, nil
+}
+
+// Close closes the database.
+func (s *Store) Close() error { return s.db.Close() }
+
+func ms(t time.Time) int64 {
+	if t.IsZero() {
+		return 0
+	}
+	return t.UnixMilli()
+}
+
+func tm(v int64) time.Time {
+	if v == 0 {
+		return time.Time{}
+	}
+	return time.UnixMilli(v)
+}
+
+// PutRun inserts or replaces a run.
+func (s *Store) PutRun(r Run) error {
+	_, err := s.db.Exec(`INSERT INTO runs (id,label,repo,ref,path,by,gpu,godot,status,phase,error,container,runner_url,vnc_url,created,started,ended,last_used,
+steps,errors,warnings,shots,samples,avg_fps,min_fps,max_process_ms) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+ON CONFLICT(id) DO UPDATE SET label=excluded.label, repo=excluded.repo, ref=excluded.ref, path=excluded.path, by=excluded.by, gpu=excluded.gpu,
+godot=excluded.godot, status=excluded.status, phase=excluded.phase, error=excluded.error, container=excluded.container,
+runner_url=excluded.runner_url, vnc_url=excluded.vnc_url, created=excluded.created, started=excluded.started, ended=excluded.ended,
+last_used=excluded.last_used`,
+		r.ID, r.Label, r.Repo, r.Ref, r.Path, r.By, r.GPU, r.Godot, r.Status, r.Phase, r.Error, r.Container, r.RunnerURL, r.VNCURL,
+		ms(r.Created), ms(r.Started), ms(r.Ended), ms(r.LastUsed), r.Steps, r.Errors, r.Warnings, r.Shots, r.Samples, r.AvgFPS, r.MinFPS, r.MaxProcMS)
+	return err
+}
+
+const runCols = `id,label,repo,ref,path,by,gpu,godot,status,phase,error,container,runner_url,vnc_url,created,started,ended,last_used,
+steps,errors,warnings,shots,samples,avg_fps,min_fps,max_process_ms`
+
+func scanRun(sc interface{ Scan(...any) error }) (Run, error) {
+	var r Run
+	var c, st, en, lu int64
+	err := sc.Scan(&r.ID, &r.Label, &r.Repo, &r.Ref, &r.Path, &r.By, &r.GPU, &r.Godot, &r.Status, &r.Phase, &r.Error, &r.Container,
+		&r.RunnerURL, &r.VNCURL, &c, &st, &en, &lu, &r.Steps, &r.Errors, &r.Warnings, &r.Shots, &r.Samples, &r.AvgFPS, &r.MinFPS, &r.MaxProcMS)
+	r.Created, r.Started, r.Ended, r.LastUsed = tm(c), tm(st), tm(en), tm(lu)
+	return r, err
+}
+
+// GetRun reads one run.
+func (s *Store) GetRun(id string) (Run, error) {
+	return scanRun(s.db.QueryRow(`SELECT `+runCols+` FROM runs WHERE id=?`, id))
+}
+
+// ListRuns returns the newest runs first.
+func (s *Store) ListRuns(limit int) ([]Run, error) {
+	rows, err := s.db.Query(`SELECT `+runCols+` FROM runs ORDER BY created DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Run
+	for rows.Next() {
+		r, err := scanRun(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// AddStep records a tool call and returns its number.
+func (s *Store) AddStep(st Step) (int, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	var n int
+	if err := tx.QueryRow(`SELECT COALESCE(MAX(n),0)+1 FROM steps WHERE run_id=?`, st.RunID).Scan(&n); err != nil {
+		return 0, err
+	}
+	ok := 0
+	if st.OK {
+		ok = 1
+	}
+	if _, err := tx.Exec(`INSERT INTO steps VALUES (?,?,?,?,?,?,?,?,?,?)`, st.RunID, n, ms(st.At), st.By, st.Tool, st.Args, ok, st.Summary, st.MS, st.Shot); err != nil {
+		return 0, err
+	}
+	shots := 0
+	if st.Shot > 0 {
+		shots = 1
+	}
+	if _, err := tx.Exec(`UPDATE runs SET steps=steps+1, shots=shots+?, last_used=? WHERE id=?`, shots, ms(st.At), st.RunID); err != nil {
+		return 0, err
+	}
+	return n, tx.Commit()
+}
+
+// Steps returns a run's steps in order.
+func (s *Store) Steps(runID string) ([]Step, error) {
+	rows, err := s.db.Query(`SELECT run_id,n,at,by,tool,args,ok,summary,ms,shot FROM steps WHERE run_id=? ORDER BY n`, runID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Step
+	for rows.Next() {
+		var st Step
+		var at int64
+		var ok int
+		if err := rows.Scan(&st.RunID, &st.N, &at, &st.By, &st.Tool, &st.Args, &ok, &st.Summary, &st.MS, &st.Shot); err != nil {
+			return nil, err
+		}
+		st.At, st.OK = tm(at), ok == 1
+		out = append(out, st)
+	}
+	return out, rows.Err()
+}
+
+// Level guesses a Godot log line's level.
+func Level(text string) string {
+	t := strings.TrimSpace(text)
+	switch {
+	case strings.HasPrefix(t, "ERROR:"), strings.HasPrefix(t, "SCRIPT ERROR:"), strings.HasPrefix(t, "USER ERROR:"),
+		strings.Contains(t, "Parse Error:"), strings.HasPrefix(t, "FATAL:"), strings.Contains(t, "Segmentation fault"):
+		return "error"
+	case strings.HasPrefix(t, "WARNING:"), strings.HasPrefix(t, "USER WARNING:"), strings.HasPrefix(t, "SCRIPT WARNING:"):
+		return "warning"
+	}
+	return "info"
+}
+
+// AddLogs appends log lines and counts errors and warnings on the run.
+func (s *Store) AddLogs(runID string, lines []LogLine) error {
+	if len(lines) == 0 {
+		return nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var n int64
+	if err := tx.QueryRow(`SELECT COALESCE(MAX(n),0) FROM logs WHERE run_id=?`, runID).Scan(&n); err != nil {
+		return err
+	}
+	var errs, warns int
+	for _, l := range lines {
+		n++
+		if l.Level == "" {
+			l.Level = Level(l.Text)
+		}
+		// No sound card and no V-Sync in a container: expected, not a bug.
+		if strings.Contains(l.Text, "audio_driver") || strings.Contains(l.Text, "audio drivers failed") || strings.HasPrefix(l.Text, "ALSA lib") ||
+			strings.Contains(l.Text, "Could not set V-Sync mode") {
+			l.Level = "info"
+		}
+		switch l.Level {
+		case "error":
+			errs++
+		case "warning":
+			warns++
+		}
+		if _, err := tx.Exec(`INSERT INTO logs VALUES (?,?,?,?,?,?)`, runID, n, ms(l.At), l.Src, l.Level, l.Text); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(`UPDATE runs SET errors=errors+?, warnings=warnings+? WHERE id=?`, errs, warns, runID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// Logs returns lines after n, optionally only one level and up.
+func (s *Store) Logs(runID string, after int64, minLevel string, limit int) ([]LogLine, error) {
+	q := `SELECT n,at,src,level,text FROM logs WHERE run_id=? AND n>?`
+	args := []any{runID, after}
+	switch minLevel {
+	case "error":
+		q += ` AND level='error'`
+	case "warning":
+		q += ` AND level IN ('error','warning')`
+	}
+	q += ` ORDER BY n LIMIT ?`
+	args = append(args, limit)
+	rows, err := s.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []LogLine
+	for rows.Next() {
+		var l LogLine
+		var at int64
+		if err := rows.Scan(&l.N, &at, &l.Src, &l.Level, &l.Text); err != nil {
+			return nil, err
+		}
+		l.At = tm(at)
+		out = append(out, l)
+	}
+	return out, rows.Err()
+}
+
+// AddSamples appends probe rows and refreshes the run's frame-rate summary.
+// The first second of each launch is left out of the summary: the engine is
+// still loading and reports a frame rate near zero.
+func (s *Store) AddSamples(runID string, samples []Sample) error {
+	if len(samples) == 0 {
+		return nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var n int64
+	if err := tx.QueryRow(`SELECT COALESCE(MAX(n),0) FROM samples WHERE run_id=?`, runID).Scan(&n); err != nil {
+		return err
+	}
+	for _, x := range samples {
+		n++
+		if _, err := tx.Exec(`INSERT INTO samples VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`, runID, n, x.T, x.Launch, x.FPS, x.ProcessMS, x.PhysicsMS,
+			x.DrawCalls, x.Objects, x.Nodes, x.MemMB, x.VRAMMB); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(`UPDATE runs SET samples=(SELECT COUNT(*) FROM samples WHERE run_id=?1),
+avg_fps=COALESCE((SELECT AVG(fps) FROM samples WHERE run_id=?1 AND t>=1.0),0),
+min_fps=COALESCE((SELECT MIN(fps) FROM samples WHERE run_id=?1 AND t>=1.0),0),
+max_process_ms=COALESCE((SELECT MAX(process_ms) FROM samples WHERE run_id=?1 AND t>=1.0),0) WHERE id=?1`, runID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// Samples returns probe rows after n.
+func (s *Store) Samples(runID string, after int64, limit int) ([]Sample, error) {
+	rows, err := s.db.Query(`SELECT n,t,launch,fps,process_ms,physics_ms,draw_calls,objects,nodes,mem_mb,vram_mb FROM samples WHERE run_id=? AND n>? ORDER BY n LIMIT ?`, runID, after, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Sample
+	for rows.Next() {
+		var x Sample
+		if err := rows.Scan(&x.N, &x.T, &x.Launch, &x.FPS, &x.ProcessMS, &x.PhysicsMS, &x.DrawCalls, &x.Objects, &x.Nodes, &x.MemMB, &x.VRAMMB); err != nil {
+			return nil, err
+		}
+		out = append(out, x)
+	}
+	return out, rows.Err()
+}
+
+// GetKV reads a JSON value saved with PutKV.
+func (s *Store) GetKV(k string, out any) (bool, error) {
+	var v string
+	err := s.db.QueryRow(`SELECT v FROM kv WHERE k=?`, k).Scan(&v)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, json.Unmarshal([]byte(v), out)
+}
+
+// PutKV saves a JSON value.
+func (s *Store) PutKV(k string, v any) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec(`INSERT INTO kv VALUES (?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, k, string(b))
+	return err
+}

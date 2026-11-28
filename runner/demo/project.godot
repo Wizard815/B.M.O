@@ -1,0 +1,20 @@
+; B.M.O demo game: a square you move with the arrow keys, a button that
+; spawns spinning boxes (to load the frame rate), and a score label.
+
+config_version=5
+
+[application]
+
+config/name="BMO Demo"
+run/main_scene="res://main.tscn"
+config/features=PackedStringArray("4.5", "GL Compatibility")
+
+[display]
+
+window/size/viewport_width=960
+window/size/viewport_height=540
+
+[rendering]
+
+renderer/rendering_method="gl_compatibility"
+renderer/rendering_method.mobile="gl_compatibility"

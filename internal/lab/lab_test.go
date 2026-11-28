@@ -1,0 +1,337 @@
+package lab
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/wizard815/bmo/internal/docker"
+	"github.com/wizard815/bmo/internal/mcp"
+	"github.com/wizard815/bmo/internal/store"
+)
+
+// fakeRunner stands in for bmo-runner inside a run container.
+func fakeRunner(t *testing.T) *httptest.Server {
+	png := base64.StdEncoding.EncodeToString([]byte("\x89PNG fake"))
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"state":"ready","tools":2}`))
+	})
+	mux.HandleFunc("GET /tools", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"tools":[{"name":"run_project","description":"run","inputSchema":{"type":"object","properties":{"projectPath":{"type":"string"},"profiling":{"type":"boolean"}},"required":["projectPath"]}},{"name":"take_screenshot","description":"shot","inputSchema":{"type":"object","properties":{}}}]}`))
+	})
+	mux.HandleFunc("POST /call", func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Name string }
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		res := mcp.TextResult(`{"ok":true}`)
+		if req.Name == "take_screenshot" {
+			res.Content = append(res.Content, mcp.Content{Type: "image", Data: png, MimeType: "image/png"})
+		}
+		_ = json.NewEncoder(w).Encode(res)
+	})
+	mux.HandleFunc("GET /logs", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("after") == "0" {
+			_, _ = w.Write([]byte(`{"lines":[{"at":1,"src":"godot","text":"SCRIPT ERROR: oops"},{"at":1,"src":"godot","text":"MCP_ACTION_BOUNDARY 0"}],"next":2}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"lines":[],"next":2}`))
+	})
+	mux.HandleFunc("GET /perf", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("after") == "0" {
+			_, _ = w.Write([]byte(`{"samples":[{"t":0.5,"fps":2,"launch":1},{"t":1.5,"fps":60,"launch":1},{"t":2.0,"fps":40,"launch":1}],"next":3}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"samples":[],"next":3}`))
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+type fakeDocker struct {
+	mu      sync.Mutex
+	port    string
+	created []docker.Spec
+	removed []string
+}
+
+func (f *fakeDocker) Create(_ context.Context, s docker.Spec) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.created = append(f.created, s)
+	return "c1", nil
+}
+func (f *fakeDocker) PutArchive(context.Context, string, string, io.Reader) error { return nil }
+func (f *fakeDocker) Start(context.Context, string) error                         { return nil }
+func (f *fakeDocker) Stop(context.Context, string, time.Duration) error           { return nil }
+func (f *fakeDocker) Remove(_ context.Context, id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.removed = append(f.removed, id)
+	return nil
+}
+func (f *fakeDocker) Inspect(context.Context, string) (docker.State, error) {
+	return docker.State{Running: true, Ports: map[string]string{"7070/tcp": f.port, "6080/tcp": f.port}}, nil
+}
+func (f *fakeDocker) ListByLabel(context.Context, string, string) ([]string, error) { return nil, nil }
+
+func setup(t *testing.T, cfg Config) (*Manager, *fakeDocker, http.Handler) {
+	t.Helper()
+	runner := fakeRunner(t)
+	_, port, _ := net.SplitHostPort(strings.TrimPrefix(runner.URL, "http://"))
+	dir := t.TempDir()
+	db, err := store.Open(filepath.Join(dir, "bmo.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	cfg.DataDir, cfg.RunHost, cfg.RunnerImage = dir, "127.0.0.1", "bmo-runner:test"
+	if cfg.MaxRuns == 0 {
+		cfg.MaxRuns = 2
+	}
+	if cfg.Token == "" {
+		cfg.Token = "secret-token"
+	}
+	fd := &fakeDocker{port: port}
+	m := NewManager(cfg, db, fd)
+	w := &Web{M: m, MCP: &MCPServer{M: m, PublicURL: "http://bmo.test"}, Cfg: cfg}
+	return m, fd, w.Handler()
+}
+
+type mcpClient struct {
+	t     *testing.T
+	h     http.Handler
+	token string
+	sid   string
+	n     int
+}
+
+func (c *mcpClient) rpc(method string, params any) (*httptest.ResponseRecorder, mcp.Response) {
+	c.n++
+	b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": c.n, "method": method, "params": params})
+	req := httptest.NewRequest(http.MethodPost, "/mcp", bytes.NewReader(b))
+	req.Header.Set("Content-Type", "application/json")
+	if c.token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
+	if c.sid != "" {
+		req.Header.Set("Mcp-Session-Id", c.sid)
+	}
+	rec := httptest.NewRecorder()
+	c.h.ServeHTTP(rec, req)
+	if s := rec.Header().Get("Mcp-Session-Id"); s != "" {
+		c.sid = s
+	}
+	var resp mcp.Response
+	_ = json.Unmarshal(rec.Body.Bytes(), &resp)
+	return rec, resp
+}
+
+func (c *mcpClient) call(name string, args any) mcp.CallResult {
+	_, resp := c.rpc("tools/call", map[string]any{"name": name, "arguments": args})
+	if resp.Error != nil {
+		c.t.Fatalf("%s: %v", name, resp.Error)
+	}
+	var res mcp.CallResult
+	_ = json.Unmarshal(resp.Result, &res)
+	return res
+}
+
+func TestLab_MCPNeedsToken(t *testing.T) {
+	_, _, h := setup(t, Config{ReadToken: "read-token"})
+	for _, tok := range []string{"", "wrong", "read-token"} {
+		c := &mcpClient{t: t, h: h, token: tok}
+		rec, _ := c.rpc("initialize", map[string]any{})
+		if rec.Code != http.StatusUnauthorized {
+			t.Errorf("token %q: got %d, want 401", tok, rec.Code)
+		}
+	}
+	// The read-only token may list runs but not start one.
+	req := httptest.NewRequest(http.MethodGet, "/api/runs", nil)
+	req.Header.Set("Authorization", "Bearer read-token")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Errorf("read token on /api/runs: %d", rec.Code)
+	}
+	req = httptest.NewRequest(http.MethodPost, "/api/runs", strings.NewReader(`{}`))
+	req.Header.Set("Authorization", "Bearer read-token")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Errorf("read token starting a run: %d", rec.Code)
+	}
+}
+
+func TestLab_ToolsHideProjectPathAndEditor(t *testing.T) {
+	_, _, h := setup(t, Config{})
+	c := &mcpClient{t: t, h: h, token: "secret-token"}
+	c.rpc("initialize", map[string]any{"clientInfo": map[string]string{"name": "hermes"}})
+	_, resp := c.rpc("tools/list", nil)
+	var out struct{ Tools []mcp.Tool }
+	_ = json.Unmarshal(resp.Result, &out)
+	seen := map[string]bool{}
+	for _, tl := range out.Tools {
+		seen[tl.Name] = true
+		if strings.Contains(string(tl.InputSchema), "projectPath") {
+			t.Errorf("%s still asks for projectPath", tl.Name)
+		}
+		if !strings.HasPrefix(tl.Name, "bmo_") && !strings.Contains(string(tl.InputSchema), "run_id") {
+			t.Errorf("%s has no run_id", tl.Name)
+		}
+	}
+	if seen["launch_editor"] || seen["switch_project"] {
+		t.Error("editor and project switching should not be offered")
+	}
+	if !seen["bmo_start_run"] || !seen["run_project"] || !seen["profile_project"] {
+		t.Error("missing tools")
+	}
+}
+
+func TestLab_RunFlowRecordsStepsShotsLogsAndFPS(t *testing.T) {
+	m, fd, h := setup(t, Config{})
+	c := &mcpClient{t: t, h: h, token: "secret-token"}
+	c.rpc("initialize", map[string]any{"clientInfo": map[string]string{"name": "hermes"}})
+
+	if res := c.call("take_screenshot", nil); !res.IsError || !strings.Contains(res.Content[0].Text, "bmo_start_run") {
+		t.Fatalf("a call with no run should say to start one: %+v", res)
+	}
+	res := c.call("bmo_start_run", map[string]any{"label": "jump check"})
+	if res.IsError {
+		t.Fatalf("start: %s", res.Content[0].Text)
+	}
+	var started struct {
+		Run runView `json:"run"`
+	}
+	_ = json.Unmarshal(res.StructuredContent, &started)
+	if started.Run.State != "running" || started.Run.By != "hermes" || !strings.HasPrefix(started.Run.Dashboard, "http://bmo.test/#/runs/") {
+		t.Fatalf("bad start: %+v", started.Run)
+	}
+	spec := fd.created[0]
+	if spec.Image != "bmo-runner:test" || spec.Labels["bmo.run"] != started.Run.ID || spec.GPU != "" {
+		t.Fatalf("bad container spec: %+v", spec)
+	}
+
+	if r := c.call("run_project", map[string]any{"profiling": true, "projectPath": "/etc"}); r.IsError {
+		t.Fatal(r.Content[0].Text)
+	}
+	if r := c.call("take_screenshot", map[string]any{}); r.IsError || len(r.Content) != 2 {
+		t.Fatalf("screenshot not passed through: %+v", r)
+	}
+	id := started.Run.ID
+	shot, err := os.ReadFile(m.ShotPath(id, 1))
+	if err != nil || !bytes.HasPrefix(shot, []byte("\x89PNG")) {
+		t.Fatalf("screenshot not saved: %v", err)
+	}
+
+	// Let the watcher copy logs and samples.
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		r, _ := m.db.GetRun(id)
+		if r.Samples == 3 && r.Errors == 1 {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	r, _ := m.db.GetRun(id)
+	if r.Errors != 1 || r.Samples != 3 || r.Steps != 2 || r.Shots != 1 {
+		t.Fatalf("roll-up wrong: errors %d samples %d steps %d shots %d", r.Errors, r.Samples, r.Steps, r.Shots)
+	}
+	if r.AvgFPS != 50 || r.MinFPS != 40 {
+		t.Fatalf("the first second should be left out: avg %v min %v", r.AvgFPS, r.MinFPS)
+	}
+	lines, _ := m.db.Logs(id, 0, "", 10)
+	for _, l := range lines {
+		if strings.HasPrefix(l.Text, "MCP_") {
+			t.Error("bridge marker lines should be dropped")
+		}
+	}
+	steps, _ := m.db.Steps(id)
+	if steps[0].By != "hermes" || steps[0].Tool != "run_project" || steps[1].Shot != 1 {
+		t.Fatalf("steps wrong: %+v", steps)
+	}
+
+	rep := c.call("bmo_run_report", nil)
+	if !strings.Contains(rep.Content[0].Text, "SCRIPT ERROR: oops") {
+		t.Fatalf("report lacks the error: %s", rep.Content[0].Text)
+	}
+	if r := c.call("bmo_stop_run", nil); r.IsError {
+		t.Fatal(r.Content[0].Text)
+	}
+	r, _ = m.db.GetRun(id)
+	if r.Status != "done" || len(fd.removed) == 0 {
+		t.Fatalf("stop did not end the run: %s, removed %v", r.Status, fd.removed)
+	}
+	if res := c.call("take_screenshot", map[string]any{"run_id": id}); !res.IsError {
+		t.Fatal("a call to an ended run should fail")
+	}
+}
+
+func TestLab_RunSlotsAndGPUAreLimited(t *testing.T) {
+	m, _, _ := setup(t, Config{MaxRuns: 1})
+	if _, err := m.Start(StartRequest{GPU: "nvidia"}); err == nil || !strings.Contains(err.Error(), "BMO_GPU") {
+		t.Fatalf("GPU run should need BMO_GPU, got %v", err)
+	}
+	if _, err := m.Start(StartRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Start(StartRequest{}); err == nil || !strings.Contains(err.Error(), "slots") {
+		t.Fatalf("second run should find no slot, got %v", err)
+	}
+}
+
+func TestLab_CheckRepo(t *testing.T) {
+	m := &Manager{cfg: Config{RepoHosts: []string{"github.com", "forgejo:3000"}}}
+	for repo, ok := range map[string]bool{
+		"":                                   true,
+		"https://github.com/me/game":         true,
+		"http://forgejo:3000/me/game.git":    true,
+		"https://evil.example/me/game":       false,
+		"https://user:pw@github.com/me/game": false,
+		"file:///etc":                        false,
+		"git@github.com:me/game.git":         false,
+		"--upload-pack=touch /tmp/x":         false,
+	} {
+		if err := m.CheckRepo(repo); (err == nil) != ok {
+			t.Errorf("%q: got %v", repo, err)
+		}
+	}
+	if _, err := (&Manager{cfg: Config{MaxRuns: 1}}).Start(StartRequest{Ref: "--upload-pack=x"}); err == nil {
+		t.Error("an option-looking ref must be refused")
+	}
+}
+
+func TestLab_TarDirSkipsGitAndCache(t *testing.T) {
+	dir := t.TempDir()
+	for _, p := range []string{"project.godot", "main.gd", ".git/config", ".godot/imported/x", "sub/a.tscn"} {
+		_ = os.MkdirAll(filepath.Join(dir, filepath.Dir(p)), 0o755)
+		_ = os.WriteFile(filepath.Join(dir, p), []byte("x"), 0o644)
+	}
+	_ = os.Symlink("/etc/passwd", filepath.Join(dir, "link"))
+	var buf bytes.Buffer
+	if err := tarDir(dir, "project", &buf); err != nil {
+		t.Fatal(err)
+	}
+	s := buf.String()
+	for _, want := range []string{"project/project.godot", "project/sub/a.tscn"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("missing %s", want)
+		}
+	}
+	for _, bad := range []string{".git/config", ".godot/imported", "project/link"} {
+		if strings.Contains(s, bad) {
+			t.Errorf("%s should be left out", bad)
+		}
+	}
+}

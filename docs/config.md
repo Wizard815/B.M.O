@@ -1,0 +1,31 @@
+# Settings
+
+All settings are environment variables, usually in `.env`.
+
+| Variable | Default | What it does |
+| --- | --- | --- |
+| `BMO_TOKEN` | (required) | Full access: agents send it as a Bearer token, you log in to the dashboard with it |
+| `BMO_READ_TOKEN` | empty | Read-only API access (run list and details), for Overseer |
+| `BMO_OPEN` | empty | `1` turns the login off. Local testing only |
+| `BMO_PUBLIC_URL` | `http://localhost:8070` | Address used in dashboard links that tools return |
+| `BMO_ADDR` | `:8070` | Listen address |
+| `BMO_DATA` | `/data` | Database and screenshots |
+| `BMO_DOCKER_HOST` | `tcp://bmo-docker:2375` | B.M.O's own Docker (the compose file sets the sidecar's socket) |
+| `BMO_RUN_HOST` | Docker host name | Where the lab reaches a run's published ports |
+| `BMO_RUN_BIND` | empty (all) | Address run ports are published on inside the sidecar |
+| `BMO_RUN_NETWORK` | empty | Docker network for runs, if not the default bridge |
+| `BMO_RUNNER_IMAGE` | `bmo-runner:4.7.2` | Image each run starts from |
+| `BMO_GODOT` | `4.7.2` | Godot version shown on runs (and built by `build-runner.sh`) |
+| `BMO_MAX_RUNS` | `3` | Live runs at once |
+| `BMO_RUN_CPUS` | `2` | CPUs per run |
+| `BMO_RUN_MEMORY_MB` | `4096` | Memory per run |
+| `BMO_IDLE_LIFE` | `15m` | A run with no tool calls for this long ends |
+| `BMO_MAX_LIFE` | `60m` | No run lives longer than this |
+| `BMO_KEEP_RUNS` | `200` | Screenshots are kept for this many recent runs; older runs keep their logs and numbers |
+| `BMO_REPO_HOSTS` | empty (any) | Comma list of git hosts runs may clone from |
+| `BMO_GIT_TOKEN` | empty | Read-only token for private repos |
+| `BMO_GIT_TOKEN_HOSTS` | empty | Hosts the token is sent to; it is never sent anywhere else |
+| `BMO_GPU` | empty | `nvidia` allows GPU runs; see [gpu.md](gpu.md) |
+
+The token goes in a one-off git header, never in a URL, and is scrubbed from
+error messages. Give B.M.O a read-only token: it only ever clones.

@@ -1,0 +1,279 @@
+package lab
+
+import (
+	"crypto/rand"
+	"crypto/subtle"
+	_ "embed"
+	"encoding/hex"
+	"encoding/json"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/wizard815/bmo/internal/store"
+)
+
+//go:embed page.html
+var pageHTML []byte
+
+// Web serves the dashboard, the API and the MCP endpoint behind one login.
+type Web struct {
+	M   *Manager
+	MCP *MCPServer
+	Cfg Config
+
+	mu       sync.Mutex
+	sessions map[string]time.Time
+}
+
+const cookieName = "bmo_session"
+
+func eq(a, b string) bool {
+	return a != "" && subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
+}
+
+// access is what a request may do: "" none, "read", "full".
+func (w *Web) access(r *http.Request) string {
+	if w.Cfg.Open {
+		return "full"
+	}
+	if h := r.Header.Get("Authorization"); strings.HasPrefix(h, "Bearer ") {
+		t := strings.TrimPrefix(h, "Bearer ")
+		switch {
+		case eq(t, w.Cfg.Token):
+			return "full"
+		case eq(t, w.Cfg.ReadToken):
+			return "read"
+		}
+		return ""
+	}
+	if c, err := r.Cookie(cookieName); err == nil {
+		w.mu.Lock()
+		exp, ok := w.sessions[c.Value]
+		w.mu.Unlock()
+		if ok && time.Now().Before(exp) {
+			return "full"
+		}
+	}
+	return ""
+}
+
+func (w *Web) need(level string, h http.HandlerFunc) http.HandlerFunc {
+	return func(rw http.ResponseWriter, r *http.Request) {
+		a := w.access(r)
+		if a == "" || (level == "full" && a != "full") {
+			rw.Header().Set("WWW-Authenticate", `Bearer realm="bmo"`)
+			http.Error(rw, "sign in first: send Authorization: Bearer <BMO_TOKEN>, or log in on the dashboard", http.StatusUnauthorized)
+			return
+		}
+		h(rw, r)
+	}
+}
+
+// Handler is every route.
+func (w *Web) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /{$}", func(rw http.ResponseWriter, r *http.Request) {
+		rw.Header().Set("Content-Type", "text/html; charset=utf-8")
+		rw.Header().Set("Cache-Control", "no-store")
+		_, _ = rw.Write(pageHTML)
+	})
+	mux.HandleFunc("GET /health", func(rw http.ResponseWriter, r *http.Request) { _, _ = rw.Write([]byte("ok\n")) })
+	mux.HandleFunc("POST /login", w.login)
+	mux.HandleFunc("POST /logout", func(rw http.ResponseWriter, r *http.Request) {
+		if c, err := r.Cookie(cookieName); err == nil {
+			w.mu.Lock()
+			delete(w.sessions, c.Value)
+			w.mu.Unlock()
+		}
+		http.SetCookie(rw, &http.Cookie{Name: cookieName, Value: "", Path: "/", MaxAge: -1})
+		rw.WriteHeader(http.StatusNoContent)
+	})
+	mux.Handle("/mcp", w.need("full", w.MCP.ServeHTTP))
+
+	mux.HandleFunc("GET /api/me", func(rw http.ResponseWriter, r *http.Request) {
+		writeJSON(rw, map[string]any{"access": w.access(r), "open": w.Cfg.Open})
+	})
+	mux.HandleFunc("GET /api/info", w.need("read", func(rw http.ResponseWriter, r *http.Request) {
+		writeJSON(rw, map[string]any{
+			"runner_image": w.Cfg.RunnerImage, "godot": w.Cfg.GodotLabel, "max_runs": w.Cfg.MaxRuns,
+			"active": len(w.M.ActiveIDs()), "gpu": w.Cfg.GPU, "max_life": w.Cfg.MaxLife.String(), "idle_life": w.Cfg.IdleLife.String(),
+			"mcp_url": strings.TrimRight(w.Cfg.PublicURL, "/") + "/mcp", "tools": len(AgentTools(w.M.RuntimeTools())),
+		})
+	}))
+	mux.HandleFunc("GET /api/runs", w.need("read", func(rw http.ResponseWriter, r *http.Request) {
+		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+		if limit <= 0 || limit > 500 {
+			limit = 100
+		}
+		runs, err := w.M.db.ListRuns(limit)
+		if err != nil {
+			http.Error(rw, err.Error(), 500)
+			return
+		}
+		if runs == nil {
+			runs = []store.Run{}
+		}
+		writeJSON(rw, map[string]any{"runs": runs})
+	}))
+	mux.HandleFunc("POST /api/runs", w.need("full", func(rw http.ResponseWriter, r *http.Request) {
+		var req StartRequest
+		if err := json.NewDecoder(http.MaxBytesReader(rw, r.Body, 1<<16)).Decode(&req); err != nil {
+			http.Error(rw, "bad request", 400)
+			return
+		}
+		req.By = "dashboard"
+		run, err := w.M.Start(req)
+		if err != nil {
+			http.Error(rw, err.Error(), 400)
+			return
+		}
+		writeJSON(rw, run)
+	}))
+	mux.HandleFunc("GET /api/runs/{id}", w.need("read", func(rw http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		run, err := w.M.db.GetRun(id)
+		if err != nil {
+			http.Error(rw, "no such run", 404)
+			return
+		}
+		steps, _ := w.M.db.Steps(id)
+		if steps == nil {
+			steps = []store.Step{}
+		}
+		writeJSON(rw, map[string]any{"run": run, "steps": steps, "live_view": run.Active() && run.VNCURL != ""})
+	}))
+	mux.HandleFunc("POST /api/runs/{id}/stop", w.need("full", func(rw http.ResponseWriter, r *http.Request) {
+		run, err := w.M.Stop(r.PathValue("id"), "stopped from the dashboard")
+		if err != nil {
+			http.Error(rw, err.Error(), 404)
+			return
+		}
+		writeJSON(rw, run)
+	}))
+	mux.HandleFunc("GET /api/runs/{id}/logs", w.need("read", func(rw http.ResponseWriter, r *http.Request) {
+		after, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
+		lines, err := w.M.db.Logs(r.PathValue("id"), after, r.URL.Query().Get("level"), 2000)
+		if err != nil {
+			http.Error(rw, err.Error(), 500)
+			return
+		}
+		if lines == nil {
+			lines = []store.LogLine{}
+		}
+		writeJSON(rw, map[string]any{"lines": lines})
+	}))
+	mux.HandleFunc("GET /api/runs/{id}/samples", w.need("read", func(rw http.ResponseWriter, r *http.Request) {
+		after, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
+		samples, err := w.M.db.Samples(r.PathValue("id"), after, 20000)
+		if err != nil {
+			http.Error(rw, err.Error(), 500)
+			return
+		}
+		if samples == nil {
+			samples = []store.Sample{}
+		}
+		writeJSON(rw, map[string]any{"samples": samples})
+	}))
+	mux.HandleFunc("GET /api/runs/{id}/shots/{n}", w.need("read", func(rw http.ResponseWriter, r *http.Request) {
+		n, err := strconv.Atoi(r.PathValue("n"))
+		id := r.PathValue("id")
+		if err != nil || n < 1 || strings.ContainsAny(id, "/\\.") {
+			http.NotFound(rw, r)
+			return
+		}
+		f, err := os.Open(w.M.ShotPath(id, n))
+		if err != nil {
+			http.NotFound(rw, r)
+			return
+		}
+		defer f.Close()
+		rw.Header().Set("Content-Type", "image/png")
+		rw.Header().Set("Cache-Control", "private, max-age=86400")
+		http.ServeContent(rw, r, "", time.Time{}, f)
+	}))
+	// Live view: noVNC in the run, proxied so the browser needs only B.M.O.
+	mux.HandleFunc("/runs/{id}/vnc/", w.need("full", w.vnc))
+	return securityHeaders(mux)
+}
+
+func securityHeaders(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		rw.Header().Set("X-Content-Type-Options", "nosniff")
+		rw.Header().Set("Referrer-Policy", "same-origin")
+		if !strings.HasPrefix(r.URL.Path, "/runs/") {
+			rw.Header().Set("X-Frame-Options", "DENY")
+		} else {
+			rw.Header().Set("X-Frame-Options", "SAMEORIGIN")
+		}
+		h.ServeHTTP(rw, r)
+	})
+}
+
+func (w *Web) vnc(rw http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	target, ok := w.M.VNCTarget(id)
+	if !ok {
+		http.Error(rw, "this run has no live view (it has ended or is still starting)", http.StatusNotFound)
+		return
+	}
+	u, err := url.Parse(target)
+	if err != nil {
+		http.Error(rw, "bad live view address", 500)
+		return
+	}
+	prefix := "/runs/" + id + "/vnc"
+	p := &httputil.ReverseProxy{
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			pr.SetURL(u)
+			pr.Out.URL.Path = strings.TrimPrefix(pr.In.URL.Path, prefix)
+			if pr.Out.URL.Path == "" {
+				pr.Out.URL.Path = "/"
+			}
+			pr.Out.URL.RawPath = ""
+			pr.Out.Header.Del("Cookie")
+			pr.Out.Header.Del("Authorization")
+		},
+	}
+	p.ServeHTTP(rw, r)
+}
+
+func (w *Web) login(rw http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Token string `json:"token"`
+	}
+	_ = json.NewDecoder(http.MaxBytesReader(rw, r.Body, 4096)).Decode(&in)
+	if !eq(in.Token, w.Cfg.Token) {
+		time.Sleep(700 * time.Millisecond)
+		http.Error(rw, "that token is not BMO_TOKEN", http.StatusUnauthorized)
+		return
+	}
+	b := make([]byte, 24)
+	_, _ = rand.Read(b)
+	sid := hex.EncodeToString(b)
+	w.mu.Lock()
+	if w.sessions == nil {
+		w.sessions = map[string]time.Time{}
+	}
+	for k, exp := range w.sessions {
+		if time.Now().After(exp) {
+			delete(w.sessions, k)
+		}
+	}
+	w.sessions[sid] = time.Now().Add(30 * 24 * time.Hour)
+	w.mu.Unlock()
+	secure := strings.HasPrefix(w.Cfg.PublicURL, "https://")
+	http.SetCookie(rw, &http.Cookie{Name: cookieName, Value: sid, Path: "/", HttpOnly: true, Secure: secure, SameSite: http.SameSiteStrictMode, MaxAge: 30 * 24 * 3600})
+	rw.WriteHeader(http.StatusNoContent)
+}
+
+func writeJSON(rw http.ResponseWriter, v any) {
+	rw.Header().Set("Content-Type", "application/json")
+	rw.Header().Set("Cache-Control", "no-store")
+	_ = json.NewEncoder(rw).Encode(v)
+}

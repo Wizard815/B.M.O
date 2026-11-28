@@ -1,4 +1,4 @@
-# Forgejo runner for games (forgebot-3)
+# Forgejo runner for games (forgeplay-1)
 
 B.M.O can also be a Forgejo Actions runner. Jobs with `runs-on: godot` run
 inside `bmo-docker`, B.M.O's own rootless Docker, in the `bmo-runner` image:
@@ -18,18 +18,18 @@ lab from a job instead: see "Smoke test" below.
 After B.M.O itself is running and `./scripts/build-runner.sh` has built the image:
 
 ```bash
-./scripts/setup-forgebot.sh             # registers forgebot-3 with Forgejo, writes BMO_DIR/forgebot/runner-config.yml
-docker compose --profile runner up -d   # starts the forgebot-3 container
+./scripts/setup-forgeplay.sh             # registers forgeplay-1 with Forgejo, writes BMO_DIR/forgeplay/runner-config.yml
+docker compose --profile runner up -d   # starts the forgeplay-1 container
 ```
 
-`setup-forgebot.sh` registers the runner through the Forgejo container's CLI
+`setup-forgeplay.sh` registers the runner through the Forgejo container's CLI
 (`docker exec Forgejo forgejo forgejo-cli actions register`), so run it on the
 Unraid host. The settings it reads from `.env`:
 
 | Variable | Default | What it does |
 | --- | --- | --- |
-| `BMO_FORGEBOT_NAME` | `forgebot-3` | Runner and container name |
-| `BMO_FORGEBOT_LABEL` | `godot` | The `runs-on:` label it accepts |
+| `BMO_FORGEPLAY_NAME` | `forgeplay-1` | Runner and container name |
+| `BMO_FORGEPLAY_LABEL` | `godot` | The `runs-on:` label it accepts |
 | `BMO_FORGEJO_URL` | `http://192.168.20.5:3030/` | Forgejo address the runner connects to |
 | `BMO_FORGEJO_CONTAINER` | `Forgejo` | Container to run the registration in |
 | `BMO_RUNNER_IMAGE`, `BMO_RUN_CPUS`, `BMO_RUN_MEMORY_MB` | as for runs | Job image and limits |
@@ -89,7 +89,7 @@ and the repo's host must be in `BMO_REPO_HOSTS` and `BMO_GIT_TOKEN_HOSTS`.
 
 | What you see | Why | Fix |
 | --- | --- | --- |
-| Job waits forever for a runner | `forgebot-3` isn't running, or the label doesn't match | `docker compose --profile runner up -d`; check `runs-on:` matches `BMO_FORGEBOT_LABEL` |
+| Job waits forever for a runner | `forgeplay-1` isn't running, or the label doesn't match | `docker compose --profile runner up -d`; check `runs-on:` matches `BMO_FORGEPLAY_LABEL` |
 | "No such image: bmo-runner:..." | The image was never built inside `bmo-docker` | `./scripts/build-runner.sh` |
 | Checkout can't resolve the Forgejo name | Jobs use `BMO_RUN_DNS` | Set it to your LAN DNS server |
-| `unregistered runner` in the forgebot-3 log | The runner was deleted in Forgejo | `./scripts/setup-forgebot.sh --force` |
+| `unregistered runner` in the forgeplay-1 log | The runner was deleted in Forgejo | `./scripts/setup-forgeplay.sh --force` |

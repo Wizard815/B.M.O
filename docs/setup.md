@@ -5,8 +5,8 @@
 1. Clone the repo on Unraid and make `.env`:
 
    ```bash
-   git clone https://github.com/Wizard815/B.M.O /mnt/user/appdata/bmo-src
-   cd /mnt/user/appdata/bmo-src
+   git clone https://github.com/Wizard815/B.M.O /mnt/user/appdata/bmo
+   cd /mnt/user/appdata/bmo
    cp .env.example .env
    ```
 
@@ -22,7 +22,7 @@
    `http://bmo:8070`.
 
    Everything B.M.O stores goes under `BMO_DIR` (default
-   `/mnt/cache/appdata/bmo`): `data/` for the database and screenshots,
+   `/mnt/cache/appdata/_data/bmo`): `data/` for the database and screenshots,
    `docker/` for `bmo-docker`'s images and run containers. Keeping them on the
    cache pool means test runs never fill Unraid's `docker.img`.
 
@@ -81,7 +81,7 @@ network through `bmo-docker` (the same as any container), which a game that
 downloads things needs. Locking runs off the LAN is a later step.
 
 `bmo-docker` listens only on its unix socket in a volume shared with `bmo`
-(and `forgebot-3`). Its command starts with `dockerd` on purpose: when it
+(and `forgeplay-1`). Its command starts with `dockerd` on purpose: when it
 starts with a flag, the image's entrypoint also opens an unauthenticated
 `tcp://0.0.0.0:2375` listener that anything on the network, a run included,
 could use to drive B.M.O's Docker. `bmo-docker` itself is privileged (rootless

@@ -4,11 +4,11 @@
 #   ./scripts/build-runner.sh   (builds the runner image inside bmo-docker)
 # Dashboard: http://<unraid>:8070   MCP for agents: http://<unraid>:8070/mcp
 # Optional Forgejo runner for game jobs (runs-on: godot), see docs/forgejo-runner.md:
-#   ./scripts/setup-forgebot.sh && docker compose --profile runner up -d
+#   ./scripts/setup-forgeplay.sh && docker compose --profile runner up -d
 #
 # Everything B.M.O stores lives under BMO_DIR on the cache pool, not inside
 # Unraid's docker.img: the database and screenshots (data/), bmo-docker's
-# images and run containers (docker/), and the runner's config (forgebot/).
+# images and run containers (docker/), and the runner's config (forgeplay/).
 name: bmo
 
 services:
@@ -24,7 +24,7 @@ services:
       - BMO_DOCKER_HOST=unix:///run/bmo-docker/docker.sock
       - BMO_RUN_HOST=bmo-docker
     volumes:
-      - ${BMO_DIR:-/mnt/cache/appdata/bmo}/data:/data
+      - ${BMO_DIR:-/mnt/cache/appdata/_data/bmo}/data:/data
       - bmo-docker-sock:/run/bmo-docker
     networks: [default, ai_net]
     depends_on:
@@ -37,12 +37,12 @@ services:
   bmo-docker-init:
     image: alpine:3.20
     # uid 1000 is the rootless Docker user, the lab's bmo user and the runner's user
-    command: ["chown", "1000:1000", "/run/bmo-docker", "/x/data", "/x/docker", "/x/forgebot"]
+    command: ["chown", "1000:1000", "/run/bmo-docker", "/x/data", "/x/docker", "/x/forgeplay"]
     volumes:
       - bmo-docker-sock:/run/bmo-docker
-      - ${BMO_DIR:-/mnt/cache/appdata/bmo}/data:/x/data
-      - ${BMO_DIR:-/mnt/cache/appdata/bmo}/docker:/x/docker
-      - ${BMO_DIR:-/mnt/cache/appdata/bmo}/forgebot:/x/forgebot
+      - ${BMO_DIR:-/mnt/cache/appdata/_data/bmo}/data:/x/data
+      - ${BMO_DIR:-/mnt/cache/appdata/_data/bmo}/docker:/x/docker
+      - ${BMO_DIR:-/mnt/cache/appdata/_data/bmo}/forgeplay:/x/forgeplay
   bmo-docker:
     image: docker:29.9.2-dind-rootless
     container_name: bmo-docker
@@ -63,17 +63,17 @@ services:
     command: ["dockerd", "--host=unix:///run/bmo-docker/docker.sock", "--dns=${BMO_RUN_DNS:-8.8.8.8}", "--storage-driver=overlay2"]
     volumes:
       - bmo-docker-sock:/run/bmo-docker
-      - ${BMO_DIR:-/mnt/cache/appdata/bmo}/docker:/home/rootless/.local/share/docker
+      - ${BMO_DIR:-/mnt/cache/appdata/_data/bmo}/docker:/home/rootless/.local/share/docker
     depends_on:
       bmo-docker-init:
         condition: service_completed_successfully
 
   # Optional: a Forgejo Actions runner whose jobs run inside bmo-docker, in the
   # bmo-runner image (Godot + a virtual screen), never on Unraid's Docker.
-  # Workflows use it with `runs-on: godot`. Set up with scripts/setup-forgebot.sh.
-  forgebot:
+  # Workflows use it with `runs-on: godot`. Set up with scripts/setup-forgeplay.sh.
+  forgeplay:
     image: data.forgejo.org/forgejo/runner:13.2.1
-    container_name: ${BMO_FORGEBOT_NAME:-forgebot-3}
+    container_name: ${BMO_FORGEPLAY_NAME:-forgeplay-1}
     profiles: ["runner"]
     restart: unless-stopped
     environment:
@@ -81,7 +81,7 @@ services:
     command: ["forgejo-runner", "daemon", "--config", "/data/runner-config.yml"]
     volumes:
       - bmo-docker-sock:/run/bmo-docker
-      - ${BMO_DIR:-/mnt/cache/appdata/bmo}/forgebot:/data
+      - ${BMO_DIR:-/mnt/cache/appdata/_data/bmo}/forgeplay:/data
     depends_on:
       bmo-docker:
         condition: service_started

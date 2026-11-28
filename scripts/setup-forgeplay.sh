@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# Register B.M.O's Forgejo runner (forgebot-3 by default) and write its config.
+# Register B.M.O's Forgejo runner (forgeplay-1 by default) and write its config.
 # Run on the Unraid host, from the repo root, after `docker compose up -d` and
 # ./scripts/build-runner.sh. Then: docker compose --profile runner up -d
 #
 # It registers the runner with the shared-secret method through the Forgejo
 # container's CLI (docker exec), so it needs access to Unraid's Docker; the
 # runner itself never gets it. Settings come from .env (see .env.example):
-#   BMO_DIR, BMO_FORGEBOT_NAME, BMO_FORGEJO_URL, BMO_FORGEJO_CONTAINER,
-#   BMO_FORGEBOT_LABEL, BMO_RUNNER_IMAGE, BMO_RUN_CPUS, BMO_RUN_MEMORY_MB
+#   BMO_DIR, BMO_FORGEPLAY_NAME, BMO_FORGEJO_URL, BMO_FORGEJO_CONTAINER,
+#   BMO_FORGEPLAY_LABEL, BMO_RUNNER_IMAGE, BMO_RUN_CPUS, BMO_RUN_MEMORY_MB
 # Run again with --force to re-register (for example after changing the label).
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -17,11 +17,11 @@ envval() { # KEY DEFAULT: read one value from .env without sourcing it
   [ -f .env ] && v=$(grep -E "^$1=" .env | tail -n1 | cut -d= -f2- | tr -d '\r') || true
   echo "${v:-$2}"
 }
-dir="$(envval BMO_DIR /mnt/cache/appdata/bmo)/forgebot"
-name=$(envval BMO_FORGEBOT_NAME forgebot-3)
+dir="$(envval BMO_DIR /mnt/cache/appdata/_data/bmo)/forgeplay"
+name=$(envval BMO_FORGEPLAY_NAME forgeplay-1)
 url=$(envval BMO_FORGEJO_URL http://192.168.20.5:3030/)
 fj=$(envval BMO_FORGEJO_CONTAINER Forgejo)
-label=$(envval BMO_FORGEBOT_LABEL godot)
+label=$(envval BMO_FORGEPLAY_LABEL godot)
 image=$(envval BMO_RUNNER_IMAGE bmo-runner:4.7.2)
 cpus=$(envval BMO_RUN_CPUS 2)
 mem=$(envval BMO_RUN_MEMORY_MB 4096)
@@ -37,7 +37,7 @@ uuid=$(docker exec -u git "$fj" forgejo forgejo-cli actions register --name "$na
 
 umask 077
 cat > "$cfg" <<EOF
-# Forgejo runner "$name" for B.M.O, written by scripts/setup-forgebot.sh.
+# Forgejo runner "$name" for B.M.O, written by scripts/setup-forgeplay.sh.
 # Jobs run inside bmo-docker (rootless, B.M.O's own Docker), never on Unraid's.
 log:
   level: info

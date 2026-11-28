@@ -32,10 +32,10 @@ Compose and script settings (read by `docker-compose.yml` and the scripts, not t
 
 | Variable | Default | What it does |
 | --- | --- | --- |
-| `BMO_DIR` | `/mnt/cache/appdata/bmo` | Where the database and screenshots (`data/`), `bmo-docker`'s images and runs (`docker/`) and the runner config (`forgebot/`) live, outside Unraid's `docker.img` |
+| `BMO_DIR` | `/mnt/cache/appdata/_data/bmo` | Where the database and screenshots (`data/`), `bmo-docker`'s images and runs (`docker/`) and the runner config (`forgebot/`) live, outside Unraid's `docker.img`. Use the `/mnt/cache/...` path, not `/mnt/user/...`: rootless Docker's overlay storage doesn't work on Unraid's `/mnt/user` share |
 | `BMO_RUN_DNS` | `8.8.8.8` | DNS server for containers inside `bmo-docker`; set it to your LAN DNS so local names resolve |
 | `BMO_PORT` | `8070` | Port the dashboard is published on |
-| `BMO_FORGEBOT_*`, `BMO_FORGEJO_*` | see [forgejo-runner.md](forgejo-runner.md) | The optional Forgejo runner |
+| `BMO_FORGEPLAY_*`, `BMO_FORGEJO_*` | see [forgejo-runner.md](forgejo-runner.md) | The optional Forgejo runner |
 
 The token goes in a one-off git header, never in a URL, and is scrubbed from
 error messages. Give B.M.O a read-only token: it only ever clones.

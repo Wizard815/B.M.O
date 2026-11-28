@@ -16,13 +16,13 @@ Dashboard. Go 1.24, one module, no build step for the page
 | `internal/store` | SQLite: runs, steps, logs, samples |
 | `internal/mcp` | JSON-RPC types and the stdio client |
 | `runner/` | runner Dockerfile, probe script, demo game |
-| `scripts/setup-forgebot.sh` | registers the optional Forgejo runner (forgebot-3, `runs-on: godot`) |
+| `scripts/setup-forgeplay.sh` | registers the optional Forgejo runner (forgeplay-1, `runs-on: godot`) |
 
 ## Rules
 
 - **Runs never touch Unraid's Docker.** The lab talks only to `bmo-docker`.
   Never mount the host socket or host folders into runs. The same goes for
-  forgebot-3's jobs (`docker_host: "-"`, no volumes).
+  forgeplay-1's jobs (`docker_host: "-"`, no volumes).
 - **`bmo-docker` listens on its unix socket only.** Keep its compose command
   starting with `dockerd`; starting it with a flag makes the entrypoint add an
   unauthenticated `tcp://0.0.0.0:2375` listener.

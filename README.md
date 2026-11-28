@@ -24,7 +24,7 @@ You, in a browser ────────────────────�
                                  ├─ run: Godot + Xvfb + noVNC + MCP Runtime
                                  └─ run: ...            (deleted when done)
 Overseer ── reads /api/runs with a read-only token
-Forgejo ── runs-on: godot jobs ──> forgebot-3 (optional) ──> jobs in bmo-docker
+Forgejo ── runs-on: godot jobs ──> forgeplay-1 (optional) ──> jobs in bmo-docker
 ```
 
 - `cmd/bmo`: the lab. Clones the project, starts a run container, passes
@@ -35,7 +35,7 @@ Forgejo ── runs-on: godot jobs ──> forgebot-3 (optional) ──> jobs in
   calls, nodes and memory twice a second) and turns on Godot's file log, then
   keeps Godot MCP Runtime going.
 - `runner/`: the runner image, the probe and a small demo game.
-- `forgebot-3` (optional, `docker compose --profile runner`): a Forgejo
+- `forgeplay-1` (optional, `docker compose --profile runner`): a Forgejo
   Actions runner whose `runs-on: godot` jobs run in `bmo-docker` with Godot,
   see [docs/forgejo-runner.md](docs/forgejo-runner.md).
 

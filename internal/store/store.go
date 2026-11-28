@@ -42,6 +42,23 @@ type Run struct {
 	AvgFPS    float64 `json:"avg_fps"`
 	MinFPS    float64 `json:"min_fps"`
 	MaxProcMS float64 `json:"max_process_ms"`
+
+	// Hardware the run was limited to, and what it used.
+	Profile  string  `json:"profile"`
+	CPUs     float64 `json:"cpus"`
+	MemoryMB int64   `json:"memory_mb"`
+	FPSCap   int     `json:"fps_cap"`
+	AvgCores float64 `json:"avg_cores"`
+	MaxCores float64 `json:"max_cores"`
+	MaxMemMB float64 `json:"max_mem_mb"`
+}
+
+// Usage is one reading of a run container's CPU and memory.
+type Usage struct {
+	N     int64   `json:"n"`
+	At    int64   `json:"at"` // unix ms
+	Cores float64 `json:"cores"`
+	MemMB float64 `json:"mem_mb"`
 }
 
 // Active reports whether the run still has a container.
@@ -113,6 +130,9 @@ CREATE TABLE IF NOT EXISTS samples (
   run_id TEXT, n INTEGER, t REAL, launch INTEGER, fps REAL, process_ms REAL, physics_ms REAL,
   draw_calls REAL, objects REAL, nodes REAL, mem_mb REAL, vram_mb REAL, PRIMARY KEY (run_id, n)
 );
+CREATE TABLE IF NOT EXISTS usage (
+  run_id TEXT, n INTEGER, at INTEGER, cores REAL, mem_mb REAL, PRIMARY KEY (run_id, n)
+);
 CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT);
 `
 
@@ -125,6 +145,18 @@ func Open(path string) (*Store, error) {
 	db.SetMaxOpenConns(1)
 	if _, err := db.Exec(schema); err != nil {
 		return nil, fmt.Errorf("schema: %w", err)
+	}
+	// Columns added after the first release.
+	for _, col := range []string{"profile TEXT DEFAULT ''", "cpus REAL DEFAULT 0", "memory_mb INTEGER DEFAULT 0", "fps_cap INTEGER DEFAULT 0",
+		"avg_cores REAL DEFAULT 0", "max_cores REAL DEFAULT 0", "max_mem_mb REAL DEFAULT 0"} {
+		name := strings.Fields(col)[0]
+		var n int
+		_ = db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('runs') WHERE name=?`, name).Scan(&n)
+		if n == 0 {
+			if _, err := db.Exec(`ALTER TABLE runs ADD COLUMN ` + col); err != nil {
+				return nil, fmt.Errorf("add column %s: %w", name, err)
+			}
+		}
 	}
 	return &Store{db: db}, nil
 }
@@ -149,24 +181,25 @@ func tm(v int64) time.Time {
 // PutRun inserts or replaces a run.
 func (s *Store) PutRun(r Run) error {
 	_, err := s.db.Exec(`INSERT INTO runs (id,label,repo,ref,path,by,gpu,godot,status,phase,error,container,runner_url,vnc_url,created,started,ended,last_used,
-steps,errors,warnings,shots,samples,avg_fps,min_fps,max_process_ms) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+steps,errors,warnings,shots,samples,avg_fps,min_fps,max_process_ms,profile,cpus,memory_mb,fps_cap) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 ON CONFLICT(id) DO UPDATE SET label=excluded.label, repo=excluded.repo, ref=excluded.ref, path=excluded.path, by=excluded.by, gpu=excluded.gpu,
 godot=excluded.godot, status=excluded.status, phase=excluded.phase, error=excluded.error, container=excluded.container,
 runner_url=excluded.runner_url, vnc_url=excluded.vnc_url, created=excluded.created, started=excluded.started, ended=excluded.ended,
-last_used=excluded.last_used`,
+last_used=excluded.last_used, profile=excluded.profile, cpus=excluded.cpus, memory_mb=excluded.memory_mb, fps_cap=excluded.fps_cap`,
 		r.ID, r.Label, r.Repo, r.Ref, r.Path, r.By, r.GPU, r.Godot, r.Status, r.Phase, r.Error, r.Container, r.RunnerURL, r.VNCURL,
-		ms(r.Created), ms(r.Started), ms(r.Ended), ms(r.LastUsed), r.Steps, r.Errors, r.Warnings, r.Shots, r.Samples, r.AvgFPS, r.MinFPS, r.MaxProcMS)
+		ms(r.Created), ms(r.Started), ms(r.Ended), ms(r.LastUsed), r.Steps, r.Errors, r.Warnings, r.Shots, r.Samples, r.AvgFPS, r.MinFPS, r.MaxProcMS, r.Profile, r.CPUs, r.MemoryMB, r.FPSCap)
 	return err
 }
 
 const runCols = `id,label,repo,ref,path,by,gpu,godot,status,phase,error,container,runner_url,vnc_url,created,started,ended,last_used,
-steps,errors,warnings,shots,samples,avg_fps,min_fps,max_process_ms`
+steps,errors,warnings,shots,samples,avg_fps,min_fps,max_process_ms,profile,cpus,memory_mb,fps_cap,avg_cores,max_cores,max_mem_mb`
 
 func scanRun(sc interface{ Scan(...any) error }) (Run, error) {
 	var r Run
 	var c, st, en, lu int64
 	err := sc.Scan(&r.ID, &r.Label, &r.Repo, &r.Ref, &r.Path, &r.By, &r.GPU, &r.Godot, &r.Status, &r.Phase, &r.Error, &r.Container,
-		&r.RunnerURL, &r.VNCURL, &c, &st, &en, &lu, &r.Steps, &r.Errors, &r.Warnings, &r.Shots, &r.Samples, &r.AvgFPS, &r.MinFPS, &r.MaxProcMS)
+		&r.RunnerURL, &r.VNCURL, &c, &st, &en, &lu, &r.Steps, &r.Errors, &r.Warnings, &r.Shots, &r.Samples, &r.AvgFPS, &r.MinFPS, &r.MaxProcMS,
+		&r.Profile, &r.CPUs, &r.MemoryMB, &r.FPSCap, &r.AvgCores, &r.MaxCores, &r.MaxMemMB)
 	r.Created, r.Started, r.Ended, r.LastUsed = tm(c), tm(st), tm(en), tm(lu)
 	return r, err
 }
@@ -373,6 +406,42 @@ func (s *Store) Samples(runID string, after int64, limit int) ([]Sample, error) 
 			return nil, err
 		}
 		out = append(out, x)
+	}
+	return out, rows.Err()
+}
+
+// AddUsage records one CPU and memory reading and refreshes the run's
+// averages and peaks.
+func (s *Store) AddUsage(runID string, u Usage) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`INSERT INTO usage SELECT ?1, COALESCE(MAX(n),0)+1, ?2, ?3, ?4 FROM usage WHERE run_id=?1`, runID, u.At, u.Cores, u.MemMB); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE runs SET avg_cores=(SELECT AVG(cores) FROM usage WHERE run_id=?1),
+max_cores=(SELECT MAX(cores) FROM usage WHERE run_id=?1), max_mem_mb=(SELECT MAX(mem_mb) FROM usage WHERE run_id=?1) WHERE id=?1`, runID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// UsageAfter returns readings after n.
+func (s *Store) UsageAfter(runID string, after int64, limit int) ([]Usage, error) {
+	rows, err := s.db.Query(`SELECT n,at,cores,mem_mb FROM usage WHERE run_id=? AND n>? ORDER BY n LIMIT ?`, runID, after, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Usage
+	for rows.Next() {
+		var u Usage
+		if err := rows.Scan(&u.N, &u.At, &u.Cores, &u.MemMB); err != nil {
+			return nil, err
+		}
+		out = append(out, u)
 	}
 	return out, rows.Err()
 }

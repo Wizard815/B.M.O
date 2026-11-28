@@ -160,3 +160,18 @@ func TestRunner_CallForcesProjectAndBlocksEditor(t *testing.T) {
 		t.Fatal("launch_editor should be refused")
 	}
 }
+
+func TestRunner_CapFPS(t *testing.T) {
+	dir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(dir, "project.godot"), []byte("config_version=5\n\n[application]\n\nconfig/name=\"G\"\n"), 0o644)
+	if err := CapFPS(dir, "30"); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(filepath.Join(dir, "project.godot"))
+	if !strings.Contains(string(b), "run/max_fps=30") {
+		t.Fatalf("no cap:\n%s", b)
+	}
+	if CapFPS(dir, "lots") == nil || CapFPS(dir, "0") == nil {
+		t.Fatal("bad caps should be refused")
+	}
+}

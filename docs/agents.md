@@ -15,10 +15,10 @@ B.M.O's own tools:
 
 | Tool | What it does |
 | --- | --- |
-| `bmo_start_run` | Clone `repo` at `ref` (or use the demo game), start a run, wait until it's ready. Optional `path` (folder with `project.godot`), `label`, `gpu: "nvidia"` |
+| `bmo_start_run` | Clone `repo` at `ref` (or use the demo game), start a run, wait until it's ready. Optional `path` (folder with `project.godot`), `label`, `gpu: "nvidia"`, and weaker-hardware limits: `profile`, `cpus`, `memory_mb`, `fps_cap` |
 | `bmo_list_runs` | Recent runs with state, errors and frame rate |
 | `bmo_use_run` | Switch to another live run, e.g. one you started on the dashboard |
-| `bmo_run_report` | Errors and warnings from the logs, frame rate summary, failed calls, screenshot links |
+| `bmo_run_report` | Errors and warnings from the logs, frame rate, CPU cores and memory used (average and peak against the limits), failed calls, screenshot links |
 | `bmo_stop_run` | End the run and delete its container |
 
 Plus every Godot MCP Runtime tool, passed through to the run: `run_project`,
@@ -38,6 +38,30 @@ A typical test:
 
 Edits made with the scene tools change only the run's copy of the project.
 Commit real changes to the repo, then start a new run.
+
+## Testing on weaker hardware
+
+Start the run with a `profile`, or exact `cpus` and `memory_mb`:
+
+| Profile | CPU | Memory |
+| --- | --- | --- |
+| `server` (default) | `BMO_RUN_CPUS` | `BMO_RUN_MEMORY_MB` |
+| `desktop` | 4 cores | 8 GB |
+| `laptop` | 2 cores | 4 GB |
+| `low-end` | 1 core | 2 GB |
+| `potato` | half a core | 1 GB |
+
+`fps_cap` sets Godot's `max_fps` in the run's copy of the project, e.g. 30
+to see how the game plays locked at 30.
+
+What the limits do: Docker caps the CPU time and memory the run may use, so
+the game gets less of the Xeon, and is killed if it goes over the memory
+limit (the run log says so). It does not make each core slower or the
+graphics weaker. On CPU rendering the limit also slows drawing, so a low
+profile there exaggerates; on a GPU run it limits only the game's own work.
+
+The dashboard draws CPU cores and memory over the run against the limit, so
+you can see whether the game hit the ceiling.
 
 ## Hermes
 

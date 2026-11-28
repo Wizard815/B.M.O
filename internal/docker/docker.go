@@ -266,3 +266,50 @@ func (c *Client) ListByLabel(ctx context.Context, label, value string) ([]string
 	}
 	return ids, nil
 }
+
+// Usage is one reading of a container's CPU and memory counters.
+type Usage struct {
+	CPUTotal   uint64 // container CPU time, ns
+	SystemCPU  uint64 // host CPU time, ns
+	OnlineCPUs int
+	MemBytes   uint64 // in use, page cache left out
+	MemLimit   uint64
+}
+
+// Stats reads a container's counters once, without waiting.
+func (c *Client) Stats(ctx context.Context, id string) (Usage, error) {
+	var out struct {
+		CPUStats struct {
+			CPUUsage struct {
+				TotalUsage uint64 `json:"total_usage"`
+			} `json:"cpu_usage"`
+			SystemCPUUsage uint64 `json:"system_cpu_usage"`
+			OnlineCPUs     int    `json:"online_cpus"`
+		} `json:"cpu_stats"`
+		MemoryStats struct {
+			Usage uint64            `json:"usage"`
+			Limit uint64            `json:"limit"`
+			Stats map[string]uint64 `json:"stats"`
+		} `json:"memory_stats"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, "/containers/"+id+"/stats?stream=false&one-shot=true", nil, &out); err != nil {
+		return Usage{}, err
+	}
+	mem := out.MemoryStats.Usage
+	// Same as `docker stats`: page cache is not the game's memory.
+	if f, ok := out.MemoryStats.Stats["inactive_file"]; ok && f < mem {
+		mem -= f
+	} else if f, ok := out.MemoryStats.Stats["total_inactive_file"]; ok && f < mem {
+		mem -= f
+	}
+	return Usage{CPUTotal: out.CPUStats.CPUUsage.TotalUsage, SystemCPU: out.CPUStats.SystemCPUUsage, OnlineCPUs: out.CPUStats.OnlineCPUs,
+		MemBytes: mem, MemLimit: out.MemoryStats.Limit}, nil
+}
+
+// CoresUsed is how many CPU cores the container used between two readings.
+func CoresUsed(prev, cur Usage) float64 {
+	if cur.CPUTotal < prev.CPUTotal || cur.SystemCPU <= prev.SystemCPU || cur.OnlineCPUs == 0 {
+		return 0
+	}
+	return float64(cur.CPUTotal-prev.CPUTotal) / float64(cur.SystemCPU-prev.SystemCPU) * float64(cur.OnlineCPUs)
+}

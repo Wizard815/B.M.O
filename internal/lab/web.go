@@ -104,6 +104,7 @@ func (w *Web) Handler() http.Handler {
 			"runner_image": w.Cfg.RunnerImage, "godot": w.Cfg.GodotLabel, "max_runs": w.Cfg.MaxRuns,
 			"active": len(w.M.ActiveIDs()), "gpu": w.Cfg.GPU, "max_life": w.Cfg.MaxLife.String(), "idle_life": w.Cfg.IdleLife.String(),
 			"mcp_url": strings.TrimRight(w.Cfg.PublicURL, "/") + "/mcp", "tools": len(AgentTools(w.M.RuntimeTools())),
+			"profiles": w.M.Profiles(),
 		})
 	}))
 	mux.HandleFunc("GET /api/runs", w.need("read", func(rw http.ResponseWriter, r *http.Request) {
@@ -179,6 +180,18 @@ func (w *Web) Handler() http.Handler {
 			samples = []store.Sample{}
 		}
 		writeJSON(rw, map[string]any{"samples": samples})
+	}))
+	mux.HandleFunc("GET /api/runs/{id}/usage", w.need("read", func(rw http.ResponseWriter, r *http.Request) {
+		after, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
+		u, err := w.M.db.UsageAfter(r.PathValue("id"), after, 20000)
+		if err != nil {
+			http.Error(rw, err.Error(), 500)
+			return
+		}
+		if u == nil {
+			u = []store.Usage{}
+		}
+		writeJSON(rw, map[string]any{"usage": u})
 	}))
 	mux.HandleFunc("GET /api/runs/{id}/shots/{n}", w.need("read", func(rw http.ResponseWriter, r *http.Request) {
 		n, err := strconv.Atoi(r.PathValue("n"))

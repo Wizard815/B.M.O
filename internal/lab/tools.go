@@ -28,7 +28,7 @@ Workflow:
 2. run_project (add profiling: true to measure), then take_screenshot, get_ui_elements, simulate_input, run_script, get_debug_output, profile_project. Headless editing tools (create_scene, add_node, validate, ...) work too and change only the run's copy of the project.
 3. bmo_run_report for errors, frame rate and steps; bmo_stop_run when done. Idle runs end by themselves.
 
-projectPath is always the run's project, so leave it out. Every runtime tool takes an optional run_id; without it the call goes to your current run. Frame rates come from software rendering unless the run was started with gpu: "nvidia".`
+projectPath is always the run's project, so leave it out. Every runtime tool takes an optional run_id; without it the call goes to your current run. Frame rates come from software rendering unless the run was started with gpu: "nvidia". To test a weaker machine, start the run with profile (laptop, low-end, potato) or cpus and memory_mb, and fps_cap to lock the frame rate.`
 
 func obj(props map[string]any, required ...string) json.RawMessage {
 	s := map[string]any{"type": "object", "properties": props}
@@ -56,6 +56,11 @@ func LabTools() []mcp.Tool {
 				"path":  str("Folder inside the repo that holds project.godot, when it is not at the top."),
 				"label": str("Short name shown on the dashboard, e.g. 'jump fix check'."),
 				"gpu":   map[string]any{"type": "string", "enum": []string{"", "nvidia"}, "description": "Leave empty for CPU rendering (fine for checking behaviour). \"nvidia\" renders on the NVIDIA P4 for real frame rates, when the lab has it turned on."},
+				"profile": map[string]any{"type": "string", "enum": []string{"server", "desktop", "laptop", "low-end", "potato"},
+					"description": "Hardware limit, to see how the game copes on a weaker machine: server (default), desktop (4 cores, 8 GB), laptop (2 cores, 4 GB), low-end (1 core, 2 GB), potato (half a core, 1 GB). Limits CPU time and memory; it does not slow the graphics card."},
+				"cpus":      map[string]any{"type": "number", "description": "Exact CPU cores instead of a profile, e.g. 1.5."},
+				"memory_mb": map[string]any{"type": "integer", "description": "Exact memory limit in MB instead of a profile. The game is killed if it goes over."},
+				"fps_cap":   map[string]any{"type": "integer", "description": "Cap the game's frame rate (Godot's max_fps), e.g. 30. 0 = no cap."},
 			}),
 		},
 		{
@@ -70,7 +75,7 @@ func LabTools() []mcp.Tool {
 		},
 		{
 			Name:        "bmo_run_report",
-			Description: "Summary of a run: state, errors and warnings with their log lines, frame rate (average, lowest, slowest process time), and the tool calls made so far.",
+			Description: "Summary of a run: state, hardware limits, CPU cores and memory used (average and peak), errors and warnings with their log lines, frame rate (average, lowest, slowest process time), and the tool calls made so far.",
 			InputSchema: obj(map[string]any{"run_id": runIDProp}),
 		},
 		{

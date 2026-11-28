@@ -54,3 +54,14 @@ func TestDocker_ErrorsCarryTheMessage(t *testing.T) {
 		t.Fatalf("removing a missing container is fine, got %v", err)
 	}
 }
+
+func TestDocker_CoresUsed(t *testing.T) {
+	prev := Usage{CPUTotal: 1e9, SystemCPU: 10e9, OnlineCPUs: 8}
+	cur := Usage{CPUTotal: 3e9, SystemCPU: 18e9, OnlineCPUs: 8}
+	if got := CoresUsed(prev, cur); got != 2 {
+		t.Fatalf("got %v cores, want 2", got)
+	}
+	if got := CoresUsed(cur, prev); got != 0 {
+		t.Fatalf("a counter going back should read 0, got %v", got)
+	}
+}

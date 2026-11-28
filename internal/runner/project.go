@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -112,4 +113,18 @@ func FindProject(dir string) (string, error) {
 	default:
 		return "", fmt.Errorf("several Godot projects found (%s); pass path to pick one", strings.Join(found, ", "))
 	}
+}
+
+// CapFPS sets application/run/max_fps in the run's copy of the project.
+func CapFPS(projectDir, fps string) error {
+	n, err := strconv.Atoi(fps)
+	if err != nil || n < 1 || n > 1000 {
+		return fmt.Errorf("BMO_MAX_FPS must be a number from 1 to 1000")
+	}
+	pg := filepath.Join(projectDir, "project.godot")
+	raw, err := os.ReadFile(pg)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(pg, []byte(SetINI(string(raw), "application", "run/max_fps", strconv.Itoa(n))), 0o644)
 }

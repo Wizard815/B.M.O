@@ -1,4 +1,4 @@
-# B.M.O
+# B.M.O: Button Mashing Operator
 
 B.M.O is a Godot test lab for the homelab. Agents (Hermes, Claude Code,
 Forgejo CI, anything that speaks MCP) start throwaway test runs of a game over
@@ -7,7 +7,9 @@ screen and [Godot MCP Runtime](https://github.com/Erodenn/godot-mcp-runtime),
 so an agent can run the game, take screenshots, press keys, click buttons, run
 GDScript in the live game and profile it. People watch on the **Godot
 Dashboard**: a live view of the game, logs, frame rate over time, and every
-step the agent took with its screenshots.
+step the agent took with its screenshots, plus CPU and memory use. Runs can be
+limited to weaker hardware (laptop, low-end, potato, or exact cores and
+memory, with an FPS cap) to see how a game copes.
 
 ![A run on the Godot Dashboard](docs/images/run.png)
 

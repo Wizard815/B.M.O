@@ -222,6 +222,7 @@ type runView struct {
 	Steps     int     `json:"steps"`
 	AvgFPS    float64 `json:"avg_fps"`
 	MinFPS    float64 `json:"min_fps"`
+	Hardware  string  `json:"hardware"`
 	Dashboard string  `json:"dashboard"`
 }
 
@@ -231,7 +232,18 @@ func (s *MCPServer) view(r store.Run) runView {
 		gpu = "nvidia gpu"
 	}
 	return runView{ID: r.ID, Label: r.Label, State: r.Status, Phase: r.Phase, Error: r.Error, By: r.By, Repo: r.Repo, Ref: r.Ref, GPU: gpu,
-		Errors: r.Errors, Warnings: r.Warnings, Steps: r.Steps, AvgFPS: round1(r.AvgFPS), MinFPS: round1(r.MinFPS), Dashboard: s.dashLink(r.ID)}
+		Errors: r.Errors, Warnings: r.Warnings, Steps: r.Steps, AvgFPS: round1(r.AvgFPS), MinFPS: round1(r.MinFPS), Hardware: hardware(r), Dashboard: s.dashLink(r.ID)}
+}
+
+func hardware(r store.Run) string {
+	h := fmt.Sprintf("%s: %g cores, %d MB", r.Profile, r.CPUs, r.MemoryMB)
+	if r.Profile == "" {
+		h = fmt.Sprintf("%g cores, %d MB", r.CPUs, r.MemoryMB)
+	}
+	if r.FPSCap > 0 {
+		h += fmt.Sprintf(", capped at %d FPS", r.FPSCap)
+	}
+	return h
 }
 
 func round1(f float64) float64 { return float64(int(f*10+0.5)) / 10 }
@@ -264,7 +276,14 @@ func (s *MCPServer) call(ctx context.Context, ss *session, name string, rawArgs 
 	}
 	switch name {
 	case "bmo_start_run":
-		r, err := s.M.Start(StartRequest{Repo: getStr("repo"), Ref: getStr("ref"), Path: getStr("path"), Label: getStr("label"), GPU: getStr("gpu"), By: ss.client})
+		var cpus float64
+		var mem int64
+		var fpsCap int
+		_ = json.Unmarshal(args["cpus"], &cpus)
+		_ = json.Unmarshal(args["memory_mb"], &mem)
+		_ = json.Unmarshal(args["fps_cap"], &fpsCap)
+		r, err := s.M.Start(StartRequest{Repo: getStr("repo"), Ref: getStr("ref"), Path: getStr("path"), Label: getStr("label"), GPU: getStr("gpu"), By: ss.client,
+			Profile: getStr("profile"), CPUs: cpus, MemoryMB: mem, FPSCap: fpsCap})
 		if err != nil {
 			return errResult("%v", err)
 		}
@@ -380,8 +399,10 @@ func (s *MCPServer) report(id string) json.RawMessage {
 		calls = append(calls, fmt.Sprintf("%s x%d", k, tools[k]))
 	}
 	return textResult(map[string]any{
-		"run":             s.view(r),
-		"frame_rate":      map[string]any{"avg_fps": round1(r.AvgFPS), "min_fps": round1(r.MinFPS), "slowest_process_ms": round1(r.MaxProcMS), "samples": r.Samples, "note": "from the B.M.O probe, twice a second while the game runs; the first second of each launch is left out"},
+		"run":        s.view(r),
+		"frame_rate": map[string]any{"avg_fps": round1(r.AvgFPS), "min_fps": round1(r.MinFPS), "slowest_process_ms": round1(r.MaxProcMS), "samples": r.Samples, "note": "from the B.M.O probe, twice a second while the game runs; the first second of each launch is left out"},
+		"cpu_and_memory": map[string]any{"limit_cores": r.CPUs, "avg_cores": round1(r.AvgCores), "peak_cores": round1(r.MaxCores),
+			"limit_mb": r.MemoryMB, "peak_mb": round1(r.MaxMemMB), "note": "the whole run container (Godot, its virtual screen and the MCP bridge), read every 2 s"},
 		"problems":        lines,
 		"failed_calls":    failed,
 		"calls":           calls,

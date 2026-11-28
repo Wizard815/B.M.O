@@ -34,6 +34,13 @@ func envInt(k string, def int) int {
 	return def
 }
 
+func envFloat(k string, def float64) float64 {
+	if v, err := strconv.ParseFloat(env(k, ""), 64); err == nil {
+		return v
+	}
+	return def
+}
+
 func envDur(k string, def time.Duration) time.Duration {
 	if v, err := time.ParseDuration(env(k, "")); err == nil {
 		return v
@@ -76,6 +83,8 @@ func main() {
 		GitToken:    env("BMO_GIT_TOKEN", ""),
 		GitHosts:    list("BMO_GIT_TOKEN_HOSTS"),
 		Keep:        envInt("BMO_KEEP_RUNS", 200),
+		MaxCPUs:     envFloat("BMO_RUN_MAX_CPUS", 8),
+		MaxMemoryMB: int64(envInt("BMO_RUN_MAX_MEMORY_MB", 16384)),
 	}
 	if cfg.Token == "" && !cfg.Open {
 		log.Fatal("set BMO_TOKEN (a long random string). Agents send it as a Bearer token and you log in to the dashboard with it. BMO_OPEN=1 runs with no login, for a local demo only.")

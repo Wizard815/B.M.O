@@ -8,12 +8,12 @@
 :root{
   --bg:#f6f7f4;--panel:#ffffff;--ink:#1d2321;--quiet:#5f6a66;--line:#dde2de;--accent:#2f8f7a;--accent-ink:#ffffff;
   --good:#2f8f5b;--warn:#a86b00;--bad:#c2412d;--chip:#eef1ee;--code:#f1f3f0;--focus:#d4a017;
-  --fps:#2f8f7a;--proc:#7a5cc2;
+  --fps:#2f8f7a;--proc:#7a5cc2;--cpu:#c2622f;--mem:#2f6fc2;
 }
 @media (prefers-color-scheme: dark){:root{
   --bg:#151a19;--panel:#1d2422;--ink:#e6ebe8;--quiet:#9aa6a1;--line:#2e3835;--accent:#4fb89f;--accent-ink:#0f1513;
   --good:#5cc489;--warn:#e0a640;--bad:#ef7a64;--chip:#26302d;--code:#18201e;--focus:#e8c15a;
-  --fps:#4fb89f;--proc:#a58ae6;
+  --fps:#4fb89f;--proc:#a58ae6;--cpu:#ee9157;--mem:#6fa3ec;
 }}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
@@ -33,7 +33,10 @@ button:disabled{opacity:.55;cursor:default}
 input,select{font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:9px 10px;min-height:44px;width:100%}
 label{display:block;font-size:13px;color:var(--quiet);margin-bottom:4px}
 .grid{display:grid;gap:12px}
-.form{grid-template-columns:2fr 1fr 1fr 1fr auto;align-items:end}
+.form{grid-template-columns:2fr 1fr 1fr 1fr 1fr 110px auto;align-items:end}
+.form details{grid-column:1/-1}
+.form details .grid{grid-template-columns:repeat(3,minmax(0,200px));margin-top:8px}
+summary{cursor:pointer;color:var(--quiet);min-height:32px}
 @media (max-width:820px){.form{grid-template-columns:1fr 1fr}.form .wide{grid-column:1/-1}}
 table{width:100%;border-collapse:collapse}
 th,td{text-align:left;padding:10px 8px;border-bottom:1px solid var(--line);vertical-align:top}
@@ -45,8 +48,8 @@ tr.rowlink:hover td{background:var(--chip)}
 .num{font-variant-numeric:tabular-nums}
 .muted{color:var(--quiet)}
 .err{color:var(--bad)}.warn{color:var(--warn)}
-.tiles{display:grid;grid-template-columns:repeat(6,1fr);gap:10px}
-@media (max-width:820px){.tiles{grid-template-columns:repeat(3,1fr)}}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(128px,1fr));gap:10px}
+.tile .of{display:block;font-size:12px;color:var(--quiet);font-weight:400}
 .tile{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px}
 .tile .k{font-size:12px;color:var(--quiet)}
 .tile .v{font-size:22px;font-weight:650}
@@ -80,7 +83,7 @@ dialog img{max-width:100%;display:block}
 </head>
 <body>
 <header class="top">
-  <h1>Godot Dashboard</h1><span class="sub">B.M.O test lab</span>
+  <h1>Godot Dashboard</h1><span class="sub">B.M.O · Button Mashing Operator</span>
   <nav id="nav"></nav>
 </header>
 <main id="app" aria-live="polite"></main>
@@ -114,6 +117,7 @@ function dur(a, b) {
   return s < 90 ? Math.round(s) + " s" : Math.round(s/60) + " min";
 }
 const fmt = (v, d=0) => (v || v === 0) && isFinite(v) && v !== 0 ? Number(v).toFixed(d) : "–";
+const hw = r => (r.profile && r.profile !== "custom" ? r.profile + ": " : "") + `${r.cpus} cores, ${(r.memory_mb/1024).toFixed(1)} GB` + (r.fps_cap ? `, ${r.fps_cap} FPS cap` : "");
 const badge = s => `<span class="badge s-${esc(s)}">${esc(s)}</span>`;
 
 function showLogin(msg="") {
@@ -153,54 +157,66 @@ async function listPage() {
       <div><label for="ref">Branch, tag or commit</label><input id="ref" placeholder="main"></div>
       <div><label for="path">Folder with project.godot</label><input id="path" placeholder="(top of repo)"></div>
       <div><label for="gpu">Renderer</label><select id="gpu"><option value="">CPU (software)</option>${info && info.gpu ? `<option value="nvidia">NVIDIA GPU</option>` : ""}</select></div>
+      <div><label for="prof">Hardware</label><select id="prof">${(info ? info.profiles : []).map(p => `<option value="${esc(p.name)}">${esc(p.name)} (${esc(p.cpus)} cores, ${Math.round(p.memory_mb/1024*10)/10} GB)</option>`).join("")}</select></div>
+      <div><label for="cap">FPS cap</label><input id="cap" type="number" min="0" max="1000" placeholder="none"></div>
       <div><button class="primary" type="submit">Start run</button></div>
+      <details><summary>Exact limits instead of a preset</summary><div class="grid">
+        <div><label for="cpus">CPU cores</label><input id="cpus" type="number" step="0.25" min="0.25" placeholder="e.g. 1.5"></div>
+        <div><label for="mem">Memory (MB)</label><input id="mem" type="number" step="256" min="512" placeholder="e.g. 3072"></div>
+      </div><p class="muted" style="font-size:13px">Limits cap CPU time and memory, so the game runs as on a slower machine. They don't slow the graphics card.</p></details>
     </form>
     <p id="sfst" class="status" role="status"></p>
   </section>
   <section class="card"><h2>Runs</h2>
     <p class="kv">${info ? `<span>Live: <b>${info.active}</b> of ${info.max_runs}</span><span>Godot <b>${esc(info.godot)}</b></span><span>Runs end after <b>${esc(info.idle_life)}</b> idle or <b>${esc(info.max_life)}</b> in all</span><span>MCP for agents: <b>${esc(info.mcp_url)}</b></span>` : ""}</p>
-    <div style="overflow-x:auto"><table><thead><tr><th>Run</th><th>State</th><th>Started by</th><th>Frame rate (avg / low)</th><th>Errors</th><th>Steps</th><th>Length</th><th>When</th></tr></thead><tbody id="rows"><tr><td colspan="8" class="muted">Loading…</td></tr></tbody></table></div>
+    <div style="overflow-x:auto"><table><thead><tr><th>Run</th><th>State</th><th>Started by</th><th>Frame rate (avg / low)</th><th>Peak CPU / RAM</th><th>Errors</th><th>Steps</th><th>Length</th><th>When</th></tr></thead><tbody id="rows"><tr><td colspan="9" class="muted">Loading…</td></tr></tbody></table></div>
   </section>`;
   $("#sf").onsubmit = async e => {
     e.preventDefault();
     const st = $("#sfst"); st.textContent = "Starting…"; st.className = "status";
     try {
-      const r = await api("/api/runs", {method:"POST", body:JSON.stringify({repo:$("#repo").value.trim(), ref:$("#ref").value.trim(), path:$("#path").value.trim(), gpu:$("#gpu").value})});
+      const r = await api("/api/runs", {method:"POST", body:JSON.stringify({repo:$("#repo").value.trim(), ref:$("#ref").value.trim(), path:$("#path").value.trim(), gpu:$("#gpu").value,
+        profile:$("#prof").value, cpus:Number($("#cpus").value)||0, memory_mb:Number($("#mem").value)||0, fps_cap:Number($("#cap").value)||0})});
       location.hash = "#/runs/" + r.id;
     } catch (err) { st.textContent = err.message; st.className = "status err"; }
   };
   const load = async () => {
     const {runs} = await api("/api/runs");
     $("#rows").innerHTML = runs.length ? runs.map(r => `<tr class="rowlink" data-id="${esc(r.id)}" tabindex="0">
-      <td><a href="#/runs/${esc(r.id)}">${esc(r.label)}</a><div class="muted" style="font-size:12px">${esc(r.id)}${r.gpu ? " · GPU" : ""}</div></td>
+      <td><a href="#/runs/${esc(r.id)}">${esc(r.label)}</a><div class="muted" style="font-size:12px">${esc(r.id)} · ${esc(hw(r))}${r.gpu ? " · GPU" : ""}</div></td>
       <td>${badge(r.status)}${r.status === "starting" ? `<div class="muted" style="font-size:12px">${esc(r.phase)}</div>` : ""}</td>
       <td>${esc(r.by)}</td>
       <td class="num">${fmt(r.avg_fps)} / ${fmt(r.min_fps)}</td>
+      <td class="num">${r.max_cores ? fmt(r.max_cores, 1) + " cores" : "–"} / ${r.max_mem_mb ? Math.round(r.max_mem_mb) + " MB" : "–"}</td>
       <td class="num ${r.errors ? "err" : ""}">${r.errors}${r.warnings ? ` <span class="warn">+${r.warnings} warn</span>` : ""}</td>
       <td class="num">${r.steps}</td>
       <td class="num">${dur(r.started, r.ended)}</td>
       <td>${ago(r.created)}</td></tr>`).join("")
-      : `<tr><td colspan="8" class="muted">No runs yet. Start one above, or point an agent at the MCP address.</td></tr>`;
+      : `<tr><td colspan="9" class="muted">No runs yet. Start one above, or point an agent at the MCP address.</td></tr>`;
     document.querySelectorAll("tr.rowlink").forEach(tr => {
       const go = () => location.hash = "#/runs/" + tr.dataset.id;
       tr.onclick = e => { if (e.target.tagName !== "A") go(); };
       tr.onkeydown = e => { if (e.key === "Enter") go(); };
     });
   };
-  await load().catch(err => $("#rows").innerHTML = `<tr><td colspan="8" class="err">${esc(err.message)}</td></tr>`);
+  await load().catch(err => $("#rows").innerHTML = `<tr><td colspan="9" class="err">${esc(err.message)}</td></tr>`);
   timer = setInterval(() => load().catch(() => {}), 3000);
 }
 
 /* ---------- one run ---------- */
 async function runPage(id) {
-  let logAfter = 0, sampleAfter = 0, samples = [], lastSteps = -1, liveShown = false, follow = true;
+  let usageAfter = 0, usage = [], logAfter = 0, sampleAfter = 0, samples = [], lastSteps = -1, liveShown = false, follow = true;
   app.innerHTML = `
   <section class="card" id="head"><p class="muted">Loading…</p></section>
   <section class="tiles" id="tiles" style="margin-bottom:16px"></section>
   <div class="two">
     <section class="card"><h2>Live view</h2><div id="live"></div><p class="muted" style="font-size:13px;margin:8px 0 0">Click inside to take over the keyboard and mouse. Agents' input goes to the same game.</p></section>
+    <div>
     <section class="card chart"><h2>Frame rate</h2><div id="chart"></div>
       <div class="legend"><span><i class="sw" style="background:var(--fps)"></i>FPS</span><span><i class="sw" style="background:var(--proc)"></i>Process time (ms)</span><span id="chartnote"></span></div></section>
+    <section class="card chart"><h2>CPU and memory</h2><div id="uchart"></div>
+      <div class="legend"><span><i class="sw" style="background:var(--cpu)"></i>CPU (cores)</span><span><i class="sw" style="background:var(--mem)"></i>Memory (MB)</span><span id="unote"></span></div></section>
+    </div>
   </div>
   <section class="card"><h2>Logs</h2>
     <div class="tools">
@@ -235,12 +251,14 @@ async function runPage(id) {
       ${["queued","starting","running"].includes(r.status) ? `<button class="danger" id="stop">Stop run</button>` : ""}</div>
       <p class="kv" style="margin:10px 0 0"><span>Run <b>${esc(r.id)}</b></span><span>Started by <b>${esc(r.by)}</b></span>
       <span>Project <b>${r.repo ? esc(r.repo) + (r.ref ? " @ " + esc(r.ref) : "") : "demo game"}</b>${r.path ? " / " + esc(r.path) : ""}</span>
-      <span>Renderer <b>${r.gpu === "nvidia" ? "NVIDIA GPU" : "CPU (software, frame rates are not real-world)"}</b></span><span>Godot <b>${esc(r.godot)}</b></span>
+      <span>Renderer <b>${r.gpu === "nvidia" ? "NVIDIA GPU" : "CPU (software, frame rates are not real-world)"}</b></span><span>Hardware <b>${esc(hw(r))}</b></span><span>Godot <b>${esc(r.godot)}</b></span>
       <span>Length <b>${dur(r.started, r.ended)}</b></span></p>
       ${r.error ? `<p class="err" role="alert" style="margin:10px 0 0">${esc(r.error)}</p>` : (r.status === "done" && r.phase && r.phase !== "ready" ? `<p class="muted" style="margin:10px 0 0">${esc(r.phase)}</p>` : "")}`;
     if ($("#stop")) $("#stop").onclick = async () => { $("#stop").disabled = true; $("#stop").textContent = "Stopping…"; await api(`/api/runs/${id}/stop`, {method:"POST"}).catch(() => {}); tick(); };
     $("#tiles").innerHTML = [
       ["Average FPS", fmt(r.avg_fps, 1)], ["Lowest FPS", fmt(r.min_fps, 1)], ["Slowest process", r.max_process_ms ? fmt(r.max_process_ms, 1) + " ms" : "–"],
+      ["CPU avg / peak", r.max_cores ? `${fmt(r.avg_cores, 1)} / ${fmt(r.max_cores, 1)} <span class="of">of ${r.cpus}</span>` : "–"],
+      ["Peak RAM", r.max_mem_mb ? `${Math.round(r.max_mem_mb)} <span class="of">of ${r.memory_mb} MB</span>` : "–"],
       ["Errors", `<span class="${r.errors ? "err" : ""}">${r.errors}</span>`], ["Warnings", `<span class="${r.warnings ? "warn" : ""}">${r.warnings}</span>`], ["Steps", r.steps],
     ].map(([k, v]) => `<div class="tile"><div class="k">${k}</div><div class="v num">${v}</div></div>`).join("");
 
@@ -272,6 +290,9 @@ async function runPage(id) {
     const sm = await api(`/api/runs/${id}/samples?after=${sampleAfter}`);
     if (sm.samples.length) { samples = samples.concat(sm.samples); sampleAfter = sm.samples[sm.samples.length-1].n; }
     drawChart(samples);
+    const us = await api(`/api/runs/${id}/usage?after=${usageAfter}`);
+    if (us.usage.length) { usage = usage.concat(us.usage); usageAfter = us.usage[us.usage.length-1].n; }
+    drawUsage(usage, r);
     return r;
   };
   try {
@@ -308,6 +329,30 @@ function drawChart(samples) {
     <circle cx="${X(last.x)}" cy="${Yf(last.fps)}" r="3.5" fill="var(--fps)"/></svg>`;
   const launches = new Set(pts.map(p => p.launch)).size;
   $("#chartnote").textContent = `Latest ${Math.round(last.fps)} FPS · ${samples.length} samples` + (launches > 1 ? ` · ${launches} launches` : "");
+}
+
+/* CPU cores and memory over the run, against the run's limits. */
+function drawUsage(usage, r) {
+  const el = $("#uchart");
+  if (!usage.length) { el.innerHTML = `<div class="placeholder" style="aspect-ratio:2.4/1">Readings start a few seconds after the run is ready.</div>`; return; }
+  const W = 640, H = 240, L = 44, R = 52, T = 14, B = 34;
+  const t0 = usage[0].at, xMax = Math.max(1, (usage[usage.length-1].at - t0) / 1000);
+  const cMax = Math.max(r.cpus || 1, ...usage.map(u => u.cores)) * 1.05, mMax = Math.max(r.memory_mb || 512, ...usage.map(u => u.mem_mb)) * 1.05;
+  const X = u => L + (u.at - t0) / 1000 / xMax * (W - L - R), Yc = v => T + (1 - v / cMax) * (H - T - B), Ym = v => T + (1 - v / mMax) * (H - T - B);
+  const line = (f, Y) => usage.map((u, i) => (i ? "L" : "M") + X(u).toFixed(1) + " " + Y(f(u)).toFixed(1)).join("");
+  const fr = [0, .25, .5, .75, 1];
+  const grid = fr.map(f => `<line x1="${L}" x2="${W-R}" y1="${T + f*(H-T-B)}" y2="${T + f*(H-T-B)}" stroke="var(--line)"/>
+    <text x="${L-6}" y="${T + f*(H-T-B) + 4}" text-anchor="end" font-size="11" fill="var(--cpu)">${(cMax*(1-f)).toFixed(1)}</text>
+    <text x="${W-R+6}" y="${T + f*(H-T-B) + 4}" font-size="11" fill="var(--mem)">${Math.round(mMax*(1-f))}</text>`).join("");
+  const xt = [0, .25, .5, .75, 1].map(f => `<text x="${L + f*(W-L-R)}" y="${H-12}" text-anchor="middle" font-size="11" fill="var(--quiet)">${Math.round(f*xMax)}s</text>`).join("");
+  const limits = (r.cpus ? `<line x1="${L}" x2="${W-R}" y1="${Yc(r.cpus)}" y2="${Yc(r.cpus)}" stroke="var(--cpu)" stroke-dasharray="4 4" opacity=".7"/><text x="${L+4}" y="${Yc(r.cpus)+14}" font-size="11" fill="var(--cpu)">CPU limit ${r.cpus}</text>` : "")
+    + (r.memory_mb ? `<line x1="${L}" x2="${W-R}" y1="${Ym(r.memory_mb)}" y2="${Ym(r.memory_mb)}" stroke="var(--mem)" stroke-dasharray="4 4" opacity=".7"/><text x="${W-R-4}" y="${Ym(r.memory_mb)+14}" text-anchor="end" font-size="11" fill="var(--mem)">RAM limit ${r.memory_mb} MB</text>` : "");
+  const last = usage[usage.length-1];
+  el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="CPU and memory over the run: now ${last.cores.toFixed(1)} cores and ${Math.round(last.mem_mb)} MB">
+    ${grid}${xt}${limits}
+    <path d="${line(u => u.mem_mb, Ym)}" fill="none" stroke="var(--mem)" stroke-width="2"/>
+    <path d="${line(u => u.cores, Yc)}" fill="none" stroke="var(--cpu)" stroke-width="2"/></svg>`;
+  $("#unote").textContent = `Now ${last.cores.toFixed(2)} cores · ${Math.round(last.mem_mb)} MB · whole run container`;
 }
 
 route();

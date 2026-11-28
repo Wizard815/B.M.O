@@ -89,6 +89,13 @@ func main() {
 			fail("%v", err)
 			return
 		}
+		if fps := os.Getenv("BMO_MAX_FPS"); fps != "" {
+			if err := runner.CapFPS(dir, fps); err != nil {
+				fail("%v", err)
+				return
+			}
+			w.Note("runner", "frame rate capped at "+fps+" FPS")
+		}
 
 		// Virtual display, VNC on it, and noVNC for the dashboard.
 		children = append(children, start("Xvfb", display, "-screen", "0", screen, "-nolisten", "tcp"))

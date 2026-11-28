@@ -55,6 +55,69 @@ type Config struct {
 	GitToken    string
 	GitHosts    []string // hosts GitToken is sent to
 	Keep        int      // finished runs kept on disk with screenshots
+	MaxCPUs     float64  // most CPUs one run may ask for
+	MaxMemoryMB int64    // most memory one run may ask for
+}
+
+// Profile is a named hardware limit for weaker-machine tests.
+type Profile struct {
+	Name     string  `json:"name"`
+	CPUs     float64 `json:"cpus"`
+	MemoryMB int64   `json:"memory_mb"`
+	Note     string  `json:"note"`
+}
+
+// Profiles are the hardware presets, from most to least. "server" uses the
+// lab's BMO_RUN_CPUS and BMO_RUN_MEMORY_MB.
+func (m *Manager) Profiles() []Profile {
+	return []Profile{
+		{Name: "server", CPUs: m.cfg.CPUs, MemoryMB: m.cfg.MemoryMB, Note: "the lab's normal run size"},
+		{Name: "desktop", CPUs: 4, MemoryMB: 8192, Note: "4 cores, 8 GB"},
+		{Name: "laptop", CPUs: 2, MemoryMB: 4096, Note: "2 cores, 4 GB"},
+		{Name: "low-end", CPUs: 1, MemoryMB: 2048, Note: "1 core, 2 GB"},
+		{Name: "potato", CPUs: 0.5, MemoryMB: 1024, Note: "half a core, 1 GB"},
+	}
+}
+
+// Hardware works out a run's limits from a profile and any overrides.
+func (m *Manager) Hardware(profile string, cpus float64, memMB int64) (string, float64, int64, error) {
+	if profile == "" {
+		profile = "server"
+	}
+	var base *Profile
+	for _, p := range m.Profiles() {
+		if p.Name == profile {
+			p := p
+			base = &p
+		}
+	}
+	if base == nil {
+		return "", 0, 0, fmt.Errorf("profile must be one of server, desktop, laptop, low-end, potato")
+	}
+	if cpus == 0 {
+		cpus = base.CPUs
+	} else {
+		profile = "custom"
+	}
+	if memMB == 0 {
+		memMB = base.MemoryMB
+	} else {
+		profile = "custom"
+	}
+	maxCPU, maxMem := m.cfg.MaxCPUs, m.cfg.MaxMemoryMB
+	if maxCPU <= 0 {
+		maxCPU = 8
+	}
+	if maxMem <= 0 {
+		maxMem = 16384
+	}
+	if cpus < 0.25 || cpus > maxCPU {
+		return "", 0, 0, fmt.Errorf("cpus must be from 0.25 to %g (BMO_RUN_MAX_CPUS)", maxCPU)
+	}
+	if memMB < 512 || memMB > maxMem {
+		return "", 0, 0, fmt.Errorf("memory_mb must be from 512 to %d (BMO_RUN_MAX_MEMORY_MB)", maxMem)
+	}
+	return profile, cpus, memMB, nil
 }
 
 // Docker is the part of the Docker client the manager uses.
@@ -66,6 +129,7 @@ type Docker interface {
 	Remove(ctx context.Context, id string) error
 	Inspect(ctx context.Context, id string) (docker.State, error)
 	ListByLabel(ctx context.Context, label, value string) ([]string, error)
+	Stats(ctx context.Context, id string) (docker.Usage, error)
 }
 
 // StartRequest says what to test.
@@ -76,6 +140,12 @@ type StartRequest struct {
 	Label string `json:"label"`
 	GPU   string `json:"gpu"`
 	By    string `json:"by"`
+
+	// Weaker-hardware tests: a profile, or exact limits, and a frame cap.
+	Profile  string  `json:"profile"`
+	CPUs     float64 `json:"cpus"`
+	MemoryMB int64   `json:"memory_mb"`
+	FPSCap   int     `json:"fps_cap"`
 }
 
 // Manager owns the runs.
@@ -91,6 +161,7 @@ type Manager struct {
 }
 
 type live struct {
+	prev    docker.Usage
 	cancel  context.CancelFunc
 	calls   sync.Mutex
 	logNext int64
@@ -178,6 +249,13 @@ func (m *Manager) Start(req StartRequest) (store.Run, error) {
 	if strings.Contains(req.Ref, "..") || strings.HasPrefix(req.Ref, "-") {
 		return store.Run{}, fmt.Errorf("ref %q is not a branch, tag or commit name", req.Ref)
 	}
+	profile, cpus, memMB, err := m.Hardware(req.Profile, req.CPUs, req.MemoryMB)
+	if err != nil {
+		return store.Run{}, err
+	}
+	if req.FPSCap < 0 || req.FPSCap > 1000 {
+		return store.Run{}, fmt.Errorf("fps_cap must be from 0 (no cap) to 1000")
+	}
 	m.mu.Lock()
 	n := len(m.active)
 	if n >= m.cfg.MaxRuns {
@@ -188,6 +266,7 @@ func (m *Manager) Start(req StartRequest) (store.Run, error) {
 	r := store.Run{
 		ID: newID(), Label: req.Label, Repo: req.Repo, Ref: req.Ref, Path: req.Path, By: req.By, GPU: req.GPU,
 		Godot: m.cfg.GodotLabel, Status: "queued", Created: time.Now(), LastUsed: time.Now(),
+		Profile: profile, CPUs: cpus, MemoryMB: memMB, FPSCap: req.FPSCap,
 	}
 	if r.Label == "" {
 		r.Label = labelFor(req)
@@ -255,10 +334,13 @@ func (m *Manager) launch(ctx context.Context, r store.Run, l *live) {
 	if r.Path != "" {
 		env = append(env, "BMO_PROJECT_SUBDIR="+r.Path)
 	}
+	if r.FPSCap > 0 {
+		env = append(env, fmt.Sprintf("BMO_MAX_FPS=%d", r.FPSCap))
+	}
 	spec := docker.Spec{
 		Name: "bmo-run-" + r.ID, Image: m.cfg.RunnerImage, Env: env,
 		Labels: map[string]string{"bmo.run": r.ID}, Ports: []string{"7070/tcp", "6080/tcp"},
-		BindIP: m.cfg.BindIP, MemoryMB: m.cfg.MemoryMB, CPUs: m.cfg.CPUs, PidsMax: 2048, GPU: r.GPU, Network: m.cfg.Network,
+		BindIP: m.cfg.BindIP, MemoryMB: r.MemoryMB, CPUs: r.CPUs, PidsMax: 2048, GPU: r.GPU, Network: m.cfg.Network,
 	}
 	id, err := m.dk.Create(ctx, spec)
 	if err != nil {
@@ -494,6 +576,9 @@ func (m *Manager) watch(ctx context.Context, id string, l *live) {
 		}
 		m.pull(ctx, r, l)
 		now := time.Now()
+		if now.Unix()%2 == 0 && r.Container != "" && r.Status == "running" {
+			m.sample(ctx, r, l)
+		}
 		switch {
 		case m.cfg.MaxLife > 0 && now.Sub(r.Started) > m.cfg.MaxLife:
 			go m.Stop(id, fmt.Sprintf("ended after the %s limit (BMO_MAX_LIFE)", m.cfg.MaxLife))
@@ -544,6 +629,20 @@ func (m *Manager) pull(ctx context.Context, r store.Run, l *live) {
 			l.perfNxt = pf.Next
 		}
 	}
+}
+
+// sample reads the run container's CPU and memory once.
+func (m *Manager) sample(ctx context.Context, r store.Run, l *live) {
+	u, err := m.dk.Stats(ctx, r.Container)
+	if err != nil {
+		return
+	}
+	prev := l.prev
+	l.prev = u
+	if prev.SystemCPU == 0 {
+		return // the first reading only sets the baseline
+	}
+	_ = m.db.AddUsage(r.ID, store.Usage{At: time.Now().UnixMilli(), Cores: docker.CoresUsed(prev, u), MemMB: float64(u.MemBytes) / (1 << 20)})
 }
 
 // ansi matches terminal colour codes, which Godot's import prints.

@@ -64,6 +64,7 @@ type fakeDocker struct {
 	port    string
 	created []docker.Spec
 	removed []string
+	ticks   uint64
 }
 
 func (f *fakeDocker) Create(_ context.Context, s docker.Spec) (string, error) {
@@ -85,6 +86,13 @@ func (f *fakeDocker) Inspect(context.Context, string) (docker.State, error) {
 	return docker.State{Running: true, Ports: map[string]string{"7070/tcp": f.port, "6080/tcp": f.port}}, nil
 }
 func (f *fakeDocker) ListByLabel(context.Context, string, string) ([]string, error) { return nil, nil }
+func (f *fakeDocker) Stats(context.Context, string) (docker.Usage, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.ticks++
+	// Each reading: half a core used since the last one, 300 MB in use.
+	return docker.Usage{CPUTotal: f.ticks * 1e9, SystemCPU: f.ticks * 8e9, OnlineCPUs: 4, MemBytes: 300 << 20}, nil
+}
 
 func setup(t *testing.T, cfg Config) (*Manager, *fakeDocker, http.Handler) {
 	t.Helper()
@@ -102,6 +110,9 @@ func setup(t *testing.T, cfg Config) (*Manager, *fakeDocker, http.Handler) {
 	}
 	if cfg.Token == "" {
 		cfg.Token = "secret-token"
+	}
+	if cfg.CPUs == 0 {
+		cfg.CPUs, cfg.MemoryMB = 2, 4096
 	}
 	fd := &fakeDocker{port: port}
 	m := NewManager(cfg, db, fd)
@@ -333,5 +344,78 @@ func TestLab_TarDirSkipsGitAndCache(t *testing.T) {
 		if strings.Contains(s, bad) {
 			t.Errorf("%s should be left out", bad)
 		}
+	}
+}
+
+func TestLab_HardwareProfilesLimitTheRun(t *testing.T) {
+	m, fd, _ := setup(t, Config{CPUs: 2, MemoryMB: 4096, MaxCPUs: 4, MaxMemoryMB: 8192, MaxRuns: 5})
+	r, err := m.Start(StartRequest{Profile: "potato", FPSCap: 30})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Profile != "potato" || r.CPUs != 0.5 || r.MemoryMB != 1024 || r.FPSCap != 30 {
+		t.Fatalf("potato run: %+v", r)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		fd.mu.Lock()
+		n := len(fd.created)
+		fd.mu.Unlock()
+		if n > 0 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	fd.mu.Lock()
+	spec := fd.created[0]
+	fd.mu.Unlock()
+	if spec.CPUs != 0.5 || spec.MemoryMB != 1024 {
+		t.Fatalf("container not limited: %+v", spec)
+	}
+	found := false
+	for _, e := range spec.Env {
+		found = found || e == "BMO_MAX_FPS=30"
+	}
+	if !found {
+		t.Fatalf("frame cap not passed to the runner: %v", spec.Env)
+	}
+	r, err = m.Start(StartRequest{Profile: "laptop", CPUs: 1.5})
+	if err != nil || r.Profile != "custom" || r.CPUs != 1.5 || r.MemoryMB != 4096 {
+		t.Fatalf("override: %+v %v", r, err)
+	}
+	for _, bad := range []StartRequest{{Profile: "supercomputer"}, {CPUs: 16}, {CPUs: 0.1}, {MemoryMB: 100}, {MemoryMB: 99999}, {FPSCap: -1}} {
+		if _, err := m.Start(bad); err == nil {
+			t.Errorf("%+v should be refused", bad)
+		}
+	}
+}
+
+func TestLab_UsageIsRecorded(t *testing.T) {
+	m, _, h := setup(t, Config{CPUs: 2, MemoryMB: 4096})
+	c := &mcpClient{t: t, h: h, token: "secret-token"}
+	c.rpc("initialize", map[string]any{})
+	res := c.call("bmo_start_run", map[string]any{"profile": "laptop"})
+	var started struct {
+		Run runView `json:"run"`
+	}
+	_ = json.Unmarshal(res.StructuredContent, &started)
+	if !strings.HasPrefix(started.Run.Hardware, "laptop: 2 cores, 4096 MB") {
+		t.Fatalf("hardware: %q", started.Run.Hardware)
+	}
+	deadline := time.Now().Add(8 * time.Second)
+	var r store.Run
+	for time.Now().Before(deadline) {
+		r, _ = m.db.GetRun(started.Run.ID)
+		if r.MaxMemMB > 0 {
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	if r.MaxMemMB != 300 || r.MaxCores != 0.5 {
+		t.Fatalf("usage roll-up: cores %v mem %v", r.MaxCores, r.MaxMemMB)
+	}
+	rep := c.call("bmo_run_report", nil)
+	if !strings.Contains(rep.Content[0].Text, `"peak_mb": 300`) {
+		t.Fatalf("report lacks memory: %s", rep.Content[0].Text)
 	}
 }

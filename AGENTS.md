@@ -13,7 +13,7 @@ Dashboard. Go 1.24, one module, no build step for the page
 | `internal/lab` | run manager, MCP endpoint, API, dashboard, login |
 | `internal/runner` | project prep (probe autoload, file log), log and probe feeds, runner API |
 | `internal/docker` | minimal Docker Engine API client |
-| `internal/store` | SQLite: runs, steps, logs, samples |
+| `internal/store` | SQLite: runs, steps, logs, samples, CPU and memory readings |
 | `internal/mcp` | JSON-RPC types and the stdio client |
 | `runner/` | runner Dockerfile, probe script, demo game |
 

@@ -7,7 +7,7 @@
 # container's CLI (docker exec), so it needs access to Unraid's Docker; the
 # runner itself never gets it. Settings come from .env (see .env.example):
 #   BMO_DIR, BMO_FORGEPLAY_NAME, BMO_FORGEJO_URL, BMO_FORGEJO_CONTAINER,
-#   BMO_FORGEPLAY_LABEL, BMO_RUNNER_IMAGE, BMO_RUN_CPUS, BMO_RUN_MEMORY_MB
+#   BMO_FORGEPLAY_LABEL, BMO_RUNNER_IMAGE
 # Run again with --force to re-register (for example after changing the label).
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -23,8 +23,6 @@ url=$(envval BMO_FORGEJO_URL http://192.168.20.5:3030/)
 fj=$(envval BMO_FORGEJO_CONTAINER Forgejo)
 label=$(envval BMO_FORGEPLAY_LABEL godot)
 image=$(envval BMO_RUNNER_IMAGE bmo-runner:4.7.2)
-cpus=$(envval BMO_RUN_CPUS 2)
-mem=$(envval BMO_RUN_MEMORY_MB 4096)
 cfg="$dir/runner-config.yml"
 
 if [ -f "$cfg" ] && [ "${1:-}" != "--force" ]; then
@@ -53,9 +51,11 @@ cache:
 container:
   network: ""
   privileged: false
-  # Same limits as a B.M.O run. Jobs run as root inside the job container so
-  # checkout and apt-get work; in rootless Docker that root is uid 1000 on Unraid.
-  options: "--user 0:0 --cpus $cpus --memory ${mem}m --pids-limit 2048 --security-opt no-new-privileges"
+  # CPU, memory and process limits come from bmo-governor, like B.M.O's runs:
+  # a typical player's PC to start, growing to the cap while a job is pegged
+  # (docs/resources.md). Jobs run as root inside the job container so checkout
+  # and apt-get work; in rootless Docker that root is uid 1000 on Unraid.
+  options: "--user 0:0 --security-opt no-new-privileges"
   valid_volumes: []
   # Jobs never get a Docker socket.
   docker_host: "-"

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/wizard815/bmo/internal/docker"
+	"github.com/wizard815/bmo/internal/governor"
 	"github.com/wizard815/bmo/internal/lab"
 	"github.com/wizard815/bmo/internal/store"
 )
@@ -71,7 +72,16 @@ func main() {
 		IdleLife:     envDur("BMO_IDLE_LIFE", 15*time.Minute),
 		MemoryMB:     int64(envInt("BMO_RUN_MEMORY_MB", 4096)),
 		CPUs:         cpus,
-		GPU:          env("BMO_GPU", "") == "nvidia",
+		GPU:          env("BMO_GPU", "") == "nvidia" || env("BMO_GPU", "") == "amd",
+		GPUKind:      env("BMO_GPU", ""),
+		GPUName:      env("BMO_GPU_NAME", ""),
+		GPUDevices:   list("BMO_GPU_DEVICES"),
+		GPUStatusID:  env("BMO_GPU_STATUS_ID", ""),
+		AutoGPU:      env("BMO_AUTO_GPU", "1") != "0",
+		AutoGPUAfter: envDur("BMO_AUTO_GPU_AFTER", 20*time.Second),
+		Overdrive: governor.Profile{Name: "overdrive",
+			BaseCPUs: float64(envInt("BMO_OVERDRIVE_CPUS", 24)), MaxCPUs: float64(envInt("BMO_OVERDRIVE_CPUS", 24)),
+			BaseMemMB: int64(envInt("BMO_OVERDRIVE_MEMORY_MB", 65536)), MaxMemMB: int64(envInt("BMO_OVERDRIVE_MEMORY_MB", 65536))},
 		GPUStatusURL: env("BMO_GPU_STATUS_URL", ""),
 		RepoHosts:    list("BMO_REPO_HOSTS"),
 		GitToken:     env("BMO_GIT_TOKEN", ""),
@@ -94,6 +104,12 @@ func main() {
 	db, err := store.Open(filepath.Join(cfg.DataDir, "bmo.db"))
 	if err != nil {
 		log.Fatal(err)
+	}
+	if sock := env("BMO_GOVERNOR_SOCK", ""); sock != "" {
+		cfg.Governor = governor.NewClient(sock)
+	}
+	if cfg.GPUKind == "amd" && len(cfg.GPUDevices) == 0 {
+		log.Fatal("BMO_GPU=amd needs BMO_GPU_DEVICES (for example /dev/kfd,/dev/dri/card3,/dev/dri/renderD130), and docker-compose.amd-gpu.yml so bmo-docker has them")
 	}
 	dk, err := docker.New(cfg.DockerHost)
 	if err != nil {

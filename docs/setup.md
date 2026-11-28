@@ -75,8 +75,8 @@ the runner image does not include yet.
 ## What a run can reach
 
 Each run is a container in `bmo-docker` with all Linux capabilities dropped,
-`no-new-privileges`, a memory, CPU and process limit, and no folders from
-Unraid mounted. The project is copied in, never mounted. Runs can reach the
+`no-new-privileges`, CPU, memory and process limits from bmo-governor
+([resources.md](resources.md)), and no folders from Unraid mounted. The project is copied in, never mounted. Runs can reach the
 network through `bmo-docker` (the same as any container), which a game that
 downloads things needs. Locking runs off the LAN is a later step.
 

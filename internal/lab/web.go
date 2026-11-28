@@ -102,7 +102,7 @@ func (w *Web) Handler() http.Handler {
 	mux.HandleFunc("GET /api/info", w.need("read", func(rw http.ResponseWriter, r *http.Request) {
 		writeJSON(rw, map[string]any{
 			"runner_image": w.Cfg.RunnerImage, "godot": w.Cfg.GodotLabel, "max_runs": w.Cfg.MaxRuns,
-			"active": len(w.M.ActiveIDs()), "gpu": w.Cfg.GPU, "max_life": w.Cfg.MaxLife.String(), "idle_life": w.Cfg.IdleLife.String(),
+			"active": len(w.M.ActiveIDs()), "gpu": w.Cfg.GPU, "gpu_name": w.M.gpuName(), "max_life": w.Cfg.MaxLife.String(), "idle_life": w.Cfg.IdleLife.String(),
 			"mcp_url": strings.TrimRight(w.Cfg.PublicURL, "/") + "/mcp", "tools": len(AgentTools(w.M.RuntimeTools())),
 		})
 	}))
@@ -146,7 +146,11 @@ func (w *Web) Handler() http.Handler {
 		if steps == nil {
 			steps = []store.Step{}
 		}
-		writeJSON(rw, map[string]any{"run": run, "steps": steps, "live_view": run.Active() && run.VNCURL != ""})
+		out := map[string]any{"run": run, "steps": steps, "live_view": run.Active() && run.VNCURL != "", "renderer": w.M.Renderer(run.GPU)}
+		if res, ok := w.M.Resources(id); ok {
+			out["resources"] = res
+		}
+		writeJSON(rw, out)
 	}))
 	mux.HandleFunc("POST /api/runs/{id}/stop", w.need("full", func(rw http.ResponseWriter, r *http.Request) {
 		run, err := w.M.Stop(r.PathValue("id"), "stopped from the dashboard")

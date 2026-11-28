@@ -3,6 +3,7 @@
 #   docker compose up -d
 #   ./scripts/build-runner.sh   (builds the runner image inside bmo-docker)
 # Dashboard: http://<unraid>:8070   MCP for agents: http://<unraid>:8070/mcp
+# GPU (AMD MI50 #2) for runs: add docker-compose.amd-gpu.yml, see docs/gpu.md.
 # Optional Forgejo runner for game jobs (runs-on: godot), see docs/forgejo-runner.md:
 #   ./scripts/setup-forgeplay.sh && docker compose --profile runner up -d
 #
@@ -23,6 +24,7 @@ services:
     environment:
       - BMO_DOCKER_HOST=unix:///run/bmo-docker/docker.sock
       - BMO_RUN_HOST=bmo-docker
+      - BMO_GOVERNOR_SOCK=/run/bmo-docker/governor.sock
     volumes:
       - ${BMO_DIR:-/mnt/cache/appdata/_data/bmo}/data:/data
       - bmo-docker-sock:/run/bmo-docker
@@ -44,7 +46,13 @@ services:
       - ${BMO_DIR:-/mnt/cache/appdata/_data/bmo}/docker:/x/docker
       - ${BMO_DIR:-/mnt/cache/appdata/_data/bmo}/forgeplay:/x/forgeplay
   bmo-docker:
-    image: docker:29.9.2-dind-rootless
+    # docker:29.9.2-dind-rootless plus bmo-governor (docker/Dockerfile): every
+    # container in here gets CPU, memory and process limits that follow the
+    # load, which rootless Docker can't enforce by itself.
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    image: bmo-docker:local
     container_name: bmo-docker
     restart: unless-stopped
     privileged: true # rootless dockerd still needs it to set up its user namespace
@@ -53,6 +61,15 @@ services:
     environment:
       - DOCKER_TLS_CERTDIR=
       - XDG_RUNTIME_DIR=/run/bmo-docker
+      # Every run and forgeplay job starts at a typical player's PC and may
+      # grow to the cap while it is pegged (see docs/resources.md).
+      - BMO_GOV_BASE_CPUS=${BMO_BASE_CPUS:-6}
+      - BMO_GOV_MAX_CPUS=${BMO_MAX_CPUS:-10}
+      - BMO_GOV_STEP_CPUS=${BMO_STEP_CPUS:-2}
+      - BMO_GOV_BASE_MEM_MB=${BMO_BASE_MEMORY_MB:-16384}
+      - BMO_GOV_MAX_MEM_MB=${BMO_MAX_MEMORY_MB:-32768}
+      - BMO_GOV_STEP_MEM_MB=${BMO_STEP_MEMORY_MB:-8192}
+      - BMO_GOV_PIDS=${BMO_RUN_PIDS:-4096}
     # --dns: containers inside a nested Docker can't use Docker's own resolver,
     # so give them the LAN's. Without it they fall back to 8.8.8.8 and can't
     # find local names such as repo.thefellashub.com.

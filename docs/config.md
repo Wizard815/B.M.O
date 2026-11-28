@@ -17,15 +17,19 @@ All settings are environment variables, usually in `.env`.
 | `BMO_RUNNER_IMAGE` | `bmo-runner:4.7.2` | Image each run starts from |
 | `BMO_GODOT` | `4.7.2` | Godot version shown on runs (and built by `build-runner.sh`) |
 | `BMO_MAX_RUNS` | `3` | Live runs at once |
-| `BMO_RUN_CPUS` | `2` | CPUs per run |
-| `BMO_RUN_MEMORY_MB` | `4096` | Memory per run |
+| `BMO_BASE_CPUS` … `BMO_OVERDRIVE_MEMORY_MB` | see [resources.md](resources.md) | CPU and memory for runs and jobs: start, cap, steps, overdrive |
+| `BMO_AUTO_GPU`, `BMO_AUTO_GPU_AFTER` | `1`, `20s` | Move a run that stays maxed out at the cap to the GPU |
+| `BMO_GOVERNOR_SOCK` | set by compose | bmo-governor's socket; without it limits can't change |
 | `BMO_IDLE_LIFE` | `15m` | A run with no tool calls for this long ends |
 | `BMO_MAX_LIFE` | `60m` | No run lives longer than this |
 | `BMO_KEEP_RUNS` | `200` | Screenshots are kept for this many recent runs; older runs keep their logs and numbers |
 | `BMO_REPO_HOSTS` | empty (any) | Comma list of git hosts runs may clone from |
 | `BMO_GIT_TOKEN` | empty | Read-only token for private repos |
 | `BMO_GIT_TOKEN_HOSTS` | empty | Hosts the token is sent to; it is never sent anywhere else |
-| `BMO_GPU` | empty | `nvidia` allows GPU runs; see [gpu.md](gpu.md) |
+| `BMO_GPU` | empty | `amd` (or `nvidia`) allows GPU runs; see [gpu.md](gpu.md) |
+| `BMO_GPU_NAME` | `AMD GPU` / `Tesla P4` | Name shown on the dashboard and to agents |
+| `BMO_GPU_DEVICES` | empty | Device files passed into AMD GPU runs (comma list) |
+| `BMO_GPU_STATUS_ID` | `amd1` / `nvidia` | The card's id in the gpu-status JSON |
 | `BMO_GPU_STATUS_URL` | empty | gpu-status endpoint; GPU runs only start while it reports the NVIDIA card free. Empty = no check |
 
 Compose and script settings (read by `docker-compose.yml` and the scripts, not the lab):

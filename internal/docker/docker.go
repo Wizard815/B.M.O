@@ -127,8 +127,9 @@ type Spec struct {
 	MemoryMB int64
 	CPUs     float64
 	PidsMax  int64
-	GPU      string // "", or "nvidia" to request the NVIDIA runtime's GPUs
-	Network  string // "" = the daemon's default bridge
+	GPU      string   // "", or "nvidia" to request the NVIDIA runtime's GPUs
+	Devices  []string // device paths to pass in as they are, e.g. /dev/dri/renderD130 for an AMD GPU
+	Network  string   // "" = the daemon's default bridge
 }
 
 type portBinding struct {
@@ -159,6 +160,13 @@ func (c *Client) Create(ctx context.Context, s Spec) (string, error) {
 	}
 	if s.Network != "" {
 		host["NetworkMode"] = s.Network
+	}
+	if len(s.Devices) > 0 {
+		devs := make([]map[string]string, 0, len(s.Devices))
+		for _, d := range s.Devices {
+			devs = append(devs, map[string]string{"PathOnHost": d, "PathInContainer": d, "CgroupPermissions": "rwm"})
+		}
+		host["Devices"] = devs
 	}
 	if s.GPU == "nvidia" {
 		host["DeviceRequests"] = []map[string]any{{

@@ -152,7 +152,7 @@ async function listPage() {
       <div class="wide"><label for="repo">Git repo (leave empty for the demo game)</label><input id="repo" placeholder="https://github.com/you/game"></div>
       <div><label for="ref">Branch, tag or commit</label><input id="ref" placeholder="main"></div>
       <div><label for="path">Folder with project.godot</label><input id="path" placeholder="(top of repo)"></div>
-      <div><label for="gpu">Renderer</label><select id="gpu"><option value="">CPU (software)</option>${info && info.gpu ? `<option value="nvidia">NVIDIA GPU</option>` : ""}</select></div>
+      <div><label for="gpu">Renderer</label><select id="gpu"><option value="">${info && info.gpu ? "CPU first, GPU if it maxes out" : "CPU (software)"}</option>${info && info.gpu ? `<option value="cpu">CPU only</option><option value="gpu">GPU: ${esc(info.gpu_name)}</option>` : ""}</select></div>
       <div><button class="primary" type="submit">Start run</button></div>
     </form>
     <p id="sfst" class="status" role="status"></p>
@@ -235,7 +235,8 @@ async function runPage(id) {
       ${["queued","starting","running"].includes(r.status) ? `<button class="danger" id="stop">Stop run</button>` : ""}</div>
       <p class="kv" style="margin:10px 0 0"><span>Run <b>${esc(r.id)}</b></span><span>Started by <b>${esc(r.by)}</b></span>
       <span>Project <b>${r.repo ? esc(r.repo) + (r.ref ? " @ " + esc(r.ref) : "") : "demo game"}</b>${r.path ? " / " + esc(r.path) : ""}</span>
-      <span>Renderer <b>${r.gpu === "nvidia" ? "NVIDIA GPU" : "CPU (software, frame rates are not real-world)"}</b></span><span>Godot <b>${esc(r.godot)}</b></span>
+      <span>Renderer <b>${esc(d.renderer || "")}</b></span><span>Godot <b>${esc(r.godot)}</b></span>
+      ${d.resources ? `<span>Resources <b>${fmt(d.resources.cpu_used, 1)} of ${d.resources.cpus} cores · ${fmt(d.resources.mem_used_gb, 1)} of ${d.resources.mem_gb} GB</b> <span class="muted">(cap ${d.resources.max_cpus} cores, ${d.resources.max_mem_gb} GB)</span>${d.resources.overdrive ? ` <b class="warn">OVERDRIVE</b>` : ""}${d.resources.state === "maxed" ? ` <b class="warn">maxed out (${esc(d.resources.maxed)})</b>` : ""}</span>` : ""}
       <span>Length <b>${dur(r.started, r.ended)}</b></span></p>
       ${r.error ? `<p class="err" role="alert" style="margin:10px 0 0">${esc(r.error)}</p>` : (r.status === "done" && r.phase && r.phase !== "ready" ? `<p class="muted" style="margin:10px 0 0">${esc(r.phase)}</p>` : "")}`;
     if ($("#stop")) $("#stop").onclick = async () => { $("#stop").disabled = true; $("#stop").textContent = "Stopping…"; await api(`/api/runs/${id}/stop`, {method:"POST"}).catch(() => {}); tick(); };

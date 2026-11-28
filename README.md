@@ -60,17 +60,23 @@ with no repo to try the demo game. Then connect an agent: see
 - [docs/setup.md](docs/setup.md): install, update, Godot versions, what goes wrong
 - [docs/agents.md](docs/agents.md): connect Hermes, Claude Code, Studio and Forgejo CI
 - [docs/config.md](docs/config.md): every `BMO_*` setting
-- [docs/gpu.md](docs/gpu.md): real frame rates on the NVIDIA P4
+- [docs/resources.md](docs/resources.md): CPU, memory, the move to the GPU and overdrive (`bmo_compute`)
+- [docs/gpu.md](docs/gpu.md): GPU runs on the AMD MI50
 - [docs/forgejo-runner.md](docs/forgejo-runner.md): B.M.O as a Forgejo runner for game repos
 - [docs/api.md](docs/api.md): the HTTP API (for Overseer)
 
-## Frame rates
+## Frame rates and resources
 
-Runs render on the CPU by default (Mesa llvmpipe). That is right for "does it
-load, does the button work, did an error appear", and it lets several runs go
-at once. The frame rate it reports is much lower than on a real graphics card,
-so the dashboard labels every run with its renderer. Use GPU runs
-([docs/gpu.md](docs/gpu.md)) when the number itself matters.
+Every run starts like a typical player's PC: 6 cores and 16 GB, rendering on
+the CPU (Mesa llvmpipe). While the game is pegged it gets more, up to a hard
+cap of 10 cores and 32 GB. A game that stays maxed out there moves to the GPU
+(AMD MI50 #2), back at 6 cores and 16 GB. For a game that is too heavy even
+then, an agent can call `bmo_compute`, BMO's compute skill: overdrive with 24
+cores, 64 GB and the GPU. *"This does compute!"* See
+[docs/resources.md](docs/resources.md).
+
+CPU frame rates are much lower than on a real graphics card, so the dashboard
+labels every run with its renderer and its current limits.
 
 ## Development
 

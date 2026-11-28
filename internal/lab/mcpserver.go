@@ -208,30 +208,32 @@ func (s *MCPServer) dashLink(id string) string {
 }
 
 type runView struct {
-	ID        string  `json:"run_id"`
-	Label     string  `json:"label"`
-	State     string  `json:"state"`
-	Phase     string  `json:"phase,omitempty"`
-	Error     string  `json:"error,omitempty"`
-	By        string  `json:"started_by"`
-	Repo      string  `json:"repo,omitempty"`
-	Ref       string  `json:"ref,omitempty"`
-	GPU       string  `json:"renderer"`
-	Errors    int     `json:"errors"`
-	Warnings  int     `json:"warnings"`
-	Steps     int     `json:"steps"`
-	AvgFPS    float64 `json:"avg_fps"`
-	MinFPS    float64 `json:"min_fps"`
-	Dashboard string  `json:"dashboard"`
+	ID        string     `json:"run_id"`
+	Label     string     `json:"label"`
+	State     string     `json:"state"`
+	Phase     string     `json:"phase,omitempty"`
+	Error     string     `json:"error,omitempty"`
+	By        string     `json:"started_by"`
+	Repo      string     `json:"repo,omitempty"`
+	Ref       string     `json:"ref,omitempty"`
+	GPU       string     `json:"renderer"`
+	Errors    int        `json:"errors"`
+	Warnings  int        `json:"warnings"`
+	Steps     int        `json:"steps"`
+	AvgFPS    float64    `json:"avg_fps"`
+	MinFPS    float64    `json:"min_fps"`
+	Resources *Resources `json:"resources,omitempty"`
+	Dashboard string     `json:"dashboard"`
 }
 
 func (s *MCPServer) view(r store.Run) runView {
-	gpu := "cpu (software rendering)"
-	if r.GPU == "nvidia" {
-		gpu = "nvidia gpu"
-	}
-	return runView{ID: r.ID, Label: r.Label, State: r.Status, Phase: r.Phase, Error: r.Error, By: r.By, Repo: r.Repo, Ref: r.Ref, GPU: gpu,
+	v := runView{ID: r.ID, Label: r.Label, State: r.Status, Phase: r.Phase, Error: r.Error, By: r.By, Repo: r.Repo, Ref: r.Ref, GPU: s.M.Renderer(r.GPU),
 		Errors: r.Errors, Warnings: r.Warnings, Steps: r.Steps, AvgFPS: round1(r.AvgFPS), MinFPS: round1(r.MinFPS), Dashboard: s.dashLink(r.ID)}
+	if res, ok := s.M.Resources(r.ID); ok {
+		res.Events = nil
+		v.Resources = &res
+	}
+	return v
 }
 
 func round1(f float64) float64 { return float64(int(f*10+0.5)) / 10 }
@@ -313,6 +315,29 @@ func (s *MCPServer) call(ctx context.Context, ss *session, name string, rawArgs 
 			return errResult("%v", err)
 		}
 		return s.report(id)
+	case "bmo_compute":
+		id, err := s.runFor(ss, args)
+		if err != nil {
+			return errResult("%v", err)
+		}
+		var off bool
+		_ = json.Unmarshal(args["off"], &off)
+		started := time.Now()
+		r, notes, err := s.M.Compute(ctx, id, !off)
+		if err != nil {
+			return errResult("%v", err)
+		}
+		head := ComputeQuote
+		if off {
+			head = "BMO: overdrive off."
+		}
+		v := map[string]any{"run": s.view(r), "notes": notes}
+		b, _ := json.MarshalIndent(v, "", " ")
+		res := mcp.TextResult(head + "\n\n" + string(b))
+		res.StructuredContent = asJSON(v)
+		out := asJSON(res)
+		s.M.record(id, ss.client, "bmo_compute", rawArgs, out, time.Since(started), nil)
+		return out
 	case "bmo_stop_run":
 		id, err := s.runFor(ss, args)
 		if err != nil {
@@ -379,8 +404,31 @@ func (s *MCPServer) report(id string) json.RawMessage {
 	for _, k := range names {
 		calls = append(calls, fmt.Sprintf("%s x%d", k, tools[k]))
 	}
+	hints := []string{}
+	if res, ok := s.M.Resources(id); ok {
+		switch {
+		case res.State == "maxed" && r.GPU == "" && res.AutoGPU:
+			hints = append(hints, "Maxed out at the normal cap on the CPU: B.M.O moves the run to the GPU if it stays that way.")
+		case res.State == "maxed" && !res.Overdrive:
+			hints = append(hints, "Maxed out at the normal cap. If the game is meant to run on a typical player's PC, that is a finding; bmo_compute gives it overdrive to keep testing.")
+		}
+	}
+	if r.GPU != "" {
+		// The latest "Using Device" line tells what Godot really draws with.
+		all, _ := s.M.db.Logs(id, 0, "", 5000)
+		device := ""
+		for _, l := range all {
+			if strings.Contains(l.Text, "Using Device") {
+				device = l.Text
+			}
+		}
+		if strings.Contains(device, "llvmpipe") {
+			hints = append(hints, "This game uses Godot's Compatibility (OpenGL) renderer, which still draws on the CPU in B.M.O even on a GPU run; only Vulkan (Forward+ or Mobile) games use the GPU so far.")
+		}
+	}
 	return textResult(map[string]any{
 		"run":             s.view(r),
+		"hints":           hints,
 		"frame_rate":      map[string]any{"avg_fps": round1(r.AvgFPS), "min_fps": round1(r.MinFPS), "slowest_process_ms": round1(r.MaxProcMS), "samples": r.Samples, "note": "from the B.M.O probe, twice a second while the game runs; the first second of each launch is left out"},
 		"problems":        lines,
 		"failed_calls":    failed,

@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/wizard815/bmo/internal/docker"
+	"github.com/wizard815/bmo/internal/governor"
 	"github.com/wizard815/bmo/internal/mcp"
 	"github.com/wizard815/bmo/internal/store"
 )
@@ -50,7 +51,20 @@ type Config struct {
 	IdleLife    time.Duration
 	MemoryMB    int64
 	CPUs        float64
-	GPU         bool // allow gpu: "nvidia" runs
+	GPU         bool     // allow GPU runs (BMO_GPU set)
+	GPUKind     string   // "nvidia" or "amd"; empty with GPU means "nvidia"
+	GPUName     string   // shown to people, e.g. "AMD MI50 #2"
+	GPUDevices  []string // device paths passed into AMD GPU runs
+	GPUStatusID string   // the card's id in the gpu-status JSON ("nvidia", "amd1")
+	// AutoGPU moves a CPU run that stays maxed out at the resource cap for
+	// AutoGPUAfter to the GPU, back at the base CPUs and memory.
+	AutoGPU      bool
+	AutoGPUAfter time.Duration
+	// Governor gives runs CPU and memory limits that follow the load
+	// (bmo-governor in bmo-docker). Nil = no limits can be changed.
+	Governor *governor.Client
+	// Overdrive is the compute skill's profile (bmo_compute).
+	Overdrive governor.Profile
 	// GPUStatusURL is a gpu-status endpoint (JSON, see docs/gpu.md). When set,
 	// a GPU run only starts while it reports the NVIDIA card as not busy, so
 	// runs don't fight Plex, Immich or Forgejo's gpu runner for the P4.
@@ -95,11 +109,20 @@ type Manager struct {
 }
 
 type live struct {
-	cancel  context.CancelFunc
-	gpu     bool
-	calls   sync.Mutex
-	logNext int64
-	perfNxt int64
+	cancel context.CancelFunc
+	gpu    bool
+	moves  chan moveReq // container swaps, done by the watch goroutine
+
+	mu        sync.Mutex // guards the fields below
+	autoGPU   bool
+	overdrive bool
+	box       governor.Box
+	boxOK     bool
+	lastEvent string
+	noteAt    map[string]time.Time
+	calls     sync.Mutex
+	logNext   int64
+	perfNxt   int64
 }
 
 // NewManager makes a manager and clears runs left from a previous start.
@@ -174,16 +197,27 @@ func (m *Manager) Start(req StartRequest) (store.Run, error) {
 	if err := m.CheckRepo(req.Repo); err != nil {
 		return store.Run{}, err
 	}
-	if req.GPU != "" && req.GPU != "nvidia" {
-		return store.Run{}, fmt.Errorf("gpu must be empty (CPU rendering) or \"nvidia\"")
-	}
-	if req.GPU == "nvidia" && !m.cfg.GPU {
-		return store.Run{}, fmt.Errorf("GPU runs are off; set BMO_GPU=nvidia once the NVIDIA runtime is set up for the sidecar")
+	kind := m.gpuKind()
+	auto := m.cfg.AutoGPU && m.cfg.GPU
+	switch req.GPU {
+	case "":
+	case "cpu":
+		auto, req.GPU = false, ""
+	case "gpu", "nvidia", "amd":
+		if !m.cfg.GPU {
+			return store.Run{}, fmt.Errorf("GPU runs are off; set BMO_GPU (amd or nvidia) once the sidecar has a GPU, see docs/gpu.md")
+		}
+		if req.GPU != "gpu" && req.GPU != kind {
+			return store.Run{}, fmt.Errorf("this lab's GPU is %s (%s); ask for gpu: \"gpu\"", kind, m.gpuName())
+		}
+		req.GPU = kind
+	default:
+		return store.Run{}, fmt.Errorf("gpu must be empty (CPU first, GPU if it maxes out), \"cpu\" (CPU only) or \"gpu\"")
 	}
 	if strings.Contains(req.Ref, "..") || strings.HasPrefix(req.Ref, "-") {
 		return store.Run{}, fmt.Errorf("ref %q is not a branch, tag or commit name", req.Ref)
 	}
-	if req.GPU == "nvidia" {
+	if req.GPU != "" {
 		if err := m.gpuFree(); err != nil {
 			return store.Run{}, err
 		}
@@ -194,11 +228,11 @@ func (m *Manager) Start(req StartRequest) (store.Run, error) {
 		m.mu.Unlock()
 		return store.Run{}, fmt.Errorf("all %d run slots are busy; stop a run (bmo_stop_run) or wait for one to finish", m.cfg.MaxRuns)
 	}
-	if req.GPU == "nvidia" {
+	if req.GPU != "" {
 		for _, a := range m.active {
 			if a.gpu {
 				m.mu.Unlock()
-				return store.Run{}, fmt.Errorf("a GPU run is already live and the P4 runs one at a time; stop it or start this run on the CPU (leave gpu empty)")
+				return store.Run{}, fmt.Errorf("a GPU run is already live and the %s runs one at a time; stop it or start this run on the CPU (gpu: \"cpu\")", m.gpuName())
 			}
 		}
 	}
@@ -210,7 +244,7 @@ func (m *Manager) Start(req StartRequest) (store.Run, error) {
 	if r.Label == "" {
 		r.Label = labelFor(req)
 	}
-	l := &live{cancel: cancel, gpu: req.GPU == "nvidia"}
+	l := &live{cancel: cancel, gpu: req.GPU != "", autoGPU: auto, moves: make(chan moveReq, 1), noteAt: map[string]time.Time{}}
 	m.active[r.ID] = l
 	m.mu.Unlock()
 	if err := m.db.PutRun(r); err != nil {
@@ -250,8 +284,9 @@ func (m *Manager) gpuFree() error {
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&st); err != nil {
 		return fmt.Errorf("GPU usage service sent something unreadable: %v", err)
 	}
+	want := m.gpuStatusID()
 	for _, g := range st.Gpus {
-		if g.ID != "nvidia" {
+		if g.ID != want {
 			continue
 		}
 		if g.Busy {
@@ -259,7 +294,7 @@ func (m *Manager) gpuFree() error {
 		}
 		return nil
 	}
-	return fmt.Errorf("GPU usage service doesn't list the NVIDIA card; start the run on the CPU instead")
+	return fmt.Errorf("GPU usage service doesn't list %q (BMO_GPU_STATUS_ID); start the run on the CPU instead", want)
 }
 
 func labelFor(req StartRequest) string {
@@ -300,89 +335,113 @@ func (m *Manager) launch(ctx context.Context, r store.Run, l *live) {
 	m.update(r.ID, func(x *store.Run) { x.Status, x.Phase, x.Started = "starting", "creating", time.Now() })
 	_ = os.MkdirAll(filepath.Join(m.runDir(r.ID), "shots"), 0o755)
 
-	var src string
 	if r.Repo != "" {
 		m.update(r.ID, func(x *store.Run) { x.Phase = "cloning" })
-		src = filepath.Join(m.runDir(r.ID), "src")
-		if err := m.clone(ctx, r.Repo, r.Ref, src); err != nil {
+		if err := m.clone(ctx, r.Repo, r.Ref, m.srcDir(r.ID)); err != nil {
 			fail(err)
 			return
 		}
 	}
+	if err := m.boot(ctx, r.ID, r.GPU); err != nil {
+		fail(err)
+		return
+	}
+	go m.watch(ctx, r.ID, l)
+	if err := m.waitHealthy(ctx, r.ID); err != nil && ctx.Err() == nil {
+		fail(err)
+	}
+}
 
-	env := []string{"BMO_RUN=" + r.ID}
+// srcDir holds the run's clone until the run ends, so a move to the GPU can
+// copy the same project into the new container.
+func (m *Manager) srcDir(id string) string { return filepath.Join(m.runDir(id), "src") }
+
+// boot creates, fills and starts a run container (on the GPU when gpu is
+// "nvidia" or "amd") and records its addresses.
+func (m *Manager) boot(ctx context.Context, id, gpu string) error {
+	r, _ := m.db.GetRun(id)
+	env := []string{"BMO_RUN=" + id}
 	if r.Path != "" {
 		env = append(env, "BMO_PROJECT_SUBDIR="+r.Path)
 	}
 	spec := docker.Spec{
-		Name: "bmo-run-" + r.ID, Image: m.cfg.RunnerImage, Env: env,
-		Labels: map[string]string{"bmo.run": r.ID}, Ports: []string{"7070/tcp", "6080/tcp"},
-		BindIP: m.cfg.BindIP, MemoryMB: m.cfg.MemoryMB, CPUs: m.cfg.CPUs, PidsMax: 2048, GPU: r.GPU, Network: m.cfg.Network,
+		Name: "bmo-run-" + id, Image: m.cfg.RunnerImage, Env: env,
+		Labels: map[string]string{"bmo.run": id}, Ports: []string{"7070/tcp", "6080/tcp"},
+		BindIP: m.cfg.BindIP, MemoryMB: m.cfg.MemoryMB, CPUs: m.cfg.CPUs, PidsMax: 2048, Network: m.cfg.Network,
 	}
-	id, err := m.dk.Create(ctx, spec)
+	switch gpu {
+	case "nvidia":
+		spec.GPU = "nvidia"
+	case "amd":
+		spec.Devices = m.cfg.GPUDevices
+		// Xvfb has no DRI3, so Vulkan presents through Mesa's CPU copy path;
+		// the rendering itself happens on the card.
+		spec.Env = append(spec.Env, "MESA_VK_WSI_DEBUG=sw")
+	}
+	m.update(id, func(x *store.Run) { x.Phase = "creating" })
+	cid, err := m.dk.Create(ctx, spec)
 	if err != nil {
-		fail(fmt.Errorf("create run container from %s: %w", m.cfg.RunnerImage, err))
-		return
+		return fmt.Errorf("create run container from %s: %w", m.cfg.RunnerImage, err)
 	}
-	m.update(r.ID, func(x *store.Run) { x.Container = id })
-	if src != "" {
-		m.update(r.ID, func(x *store.Run) { x.Phase = "copying" })
+	m.update(id, func(x *store.Run) { x.Container = cid })
+	if r.Repo != "" {
+		m.update(id, func(x *store.Run) { x.Phase = "copying" })
 		var buf bytes.Buffer
-		if err := tarDir(src, "project", &buf); err != nil {
-			fail(err)
-			return
+		if err := tarDir(m.srcDir(id), "project", &buf); err != nil {
+			return err
 		}
-		if err := m.dk.PutArchive(ctx, id, "/work", &buf); err != nil {
-			fail(fmt.Errorf("copy project into run: %w", err))
-			return
+		if err := m.dk.PutArchive(ctx, cid, "/work", &buf); err != nil {
+			return fmt.Errorf("copy project into run: %w", err)
 		}
-		_ = os.RemoveAll(src)
 	}
-	if err := m.dk.Start(ctx, id); err != nil {
-		fail(fmt.Errorf("start run container: %w", err))
-		return
+	if err := m.dk.Start(ctx, cid); err != nil {
+		return fmt.Errorf("start run container: %w", err)
 	}
-	st, err := m.dk.Inspect(ctx, id)
+	st, err := m.dk.Inspect(ctx, cid)
 	if err != nil || st.Ports["7070/tcp"] == "" {
-		fail(fmt.Errorf("run container has no runner port: %v", err))
-		return
+		return fmt.Errorf("run container has no runner port: %v", err)
 	}
-	r = m.update(r.ID, func(x *store.Run) {
+	m.update(id, func(x *store.Run) {
 		x.RunnerURL = "http://" + m.cfg.RunHost + ":" + st.Ports["7070/tcp"]
 		if p := st.Ports["6080/tcp"]; p != "" {
 			x.VNCURL = "http://" + m.cfg.RunHost + ":" + p
 		}
 		x.Phase = "booting"
 	})
-	go m.watch(ctx, r.ID, l)
+	return nil
+}
 
+// waitHealthy waits until the run's runner is ready, then marks it running.
+func (m *Manager) waitHealthy(ctx context.Context, id string) error {
 	deadline := time.Now().Add(15 * time.Minute)
 	for time.Now().Before(deadline) {
+		r, _ := m.db.GetRun(id)
 		var h struct {
 			State string `json:"state"`
 			Error string `json:"error"`
 			Tools int    `json:"tools"`
 		}
-		if err := m.getJSON(ctx, r.RunnerURL+"/health", &h); err == nil {
-			switch h.State {
-			case "ready":
-				m.update(r.ID, func(x *store.Run) { x.Status, x.Phase = "running", "ready" })
-				m.refreshTools(ctx, r.RunnerURL)
-				return
-			case "failed":
-				fail(errors.New(h.Error))
-				return
-			default:
-				m.update(r.ID, func(x *store.Run) { x.Phase = h.State })
+		if r.RunnerURL != "" {
+			if err := m.getJSON(ctx, r.RunnerURL+"/health", &h); err == nil {
+				switch h.State {
+				case "ready":
+					m.update(id, func(x *store.Run) { x.Status, x.Phase = "running", "ready" })
+					m.refreshTools(ctx, r.RunnerURL)
+					return nil
+				case "failed":
+					return errors.New(h.Error)
+				default:
+					m.update(id, func(x *store.Run) { x.Phase = h.State })
+				}
 			}
 		}
 		select {
 		case <-ctx.Done():
-			return
+			return ctx.Err()
 		case <-time.After(time.Second):
 		}
 	}
-	fail(errors.New("the runner was not ready after 15 minutes"))
+	return errors.New("the runner was not ready after 15 minutes")
 }
 
 func (m *Manager) refreshTools(ctx context.Context, runnerURL string) {
@@ -545,6 +604,9 @@ func (m *Manager) watch(ctx context.Context, id string, l *live) {
 		select {
 		case <-ctx.Done():
 			return
+		case req := <-l.moves:
+			req.done <- m.moveToGPU(ctx, id, l, req.why)
+			continue
 		case <-tk.C:
 		}
 		r, err := m.db.GetRun(id)
@@ -552,6 +614,9 @@ func (m *Manager) watch(ctx context.Context, id string, l *live) {
 			return
 		}
 		m.pull(ctx, r, l)
+		if time.Now().Unix()%2 == 0 {
+			m.governRun(ctx, r, l)
+		}
 		now := time.Now()
 		switch {
 		case m.cfg.MaxLife > 0 && now.Sub(r.Started) > m.cfg.MaxLife:
@@ -642,6 +707,7 @@ func (m *Manager) finish(id, reason string) store.Run {
 		_ = m.dk.Stop(ctx, r.Container, 3*time.Second)
 		_ = m.dk.Remove(ctx, r.Container)
 	}
+	_ = os.RemoveAll(m.srcDir(id))
 	r = m.update(id, func(x *store.Run) {
 		if x.Status != "failed" {
 			x.Status = "done"

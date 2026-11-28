@@ -32,7 +32,7 @@ Unraid host. The settings it reads from `.env`:
 | `BMO_FORGEPLAY_LABEL` | `godot` | The `runs-on:` label it accepts |
 | `BMO_FORGEJO_URL` | `http://192.168.20.5:3030/` | Forgejo address the runner connects to |
 | `BMO_FORGEJO_CONTAINER` | `Forgejo` | Container to run the registration in |
-| `BMO_RUNNER_IMAGE`, `BMO_RUN_CPUS`, `BMO_RUN_MEMORY_MB` | as for runs | Job image and limits |
+| `BMO_RUNNER_IMAGE` | as for runs | Job image (limits come from bmo-governor) |
 
 Run it again with `--force` to register again, for example after changing
 the label. The old entry then shows as offline in Forgejo's runner list and
@@ -77,13 +77,16 @@ and the repo's host must be in `BMO_REPO_HOSTS` and `BMO_GIT_TOKEN_HOSTS`.
 
 ## How it's locked down
 
-- Jobs run in `bmo-docker` (rootless), with the run limits (CPUs, memory, 2048
-  processes) and `no-new-privileges`. Root inside a job is uid 1000 on Unraid.
+- Jobs run in `bmo-docker` (rootless) with `no-new-privileges`. Root inside a
+  job is uid 1000 on Unraid. bmo-governor gives each job the same CPU and
+  memory as a run: a typical player's PC to start, growing to the cap (10
+  cores, 32 GB) while it is pegged ([resources.md](resources.md)).
 - Jobs get no Docker socket (`docker_host: "-"`) and no host folders.
 - The runner's cache server is off, because jobs in `bmo-docker` can't reach it.
 - Capacity is 1: one job at a time, next to B.M.O's own runs.
-- GPU jobs don't run here. For a game job that needs the P4 or an MI50, use
-  Forgejo's `gpu` runner (forgebot-2) and start the job with its `gpu-check` step.
+- Jobs stay on the CPU (a job can't move mid-way like a run can). For a game
+  job that needs the GPU, use Forgejo's `gpu` runner (forgebot-2) and start the
+  job with its `gpu-check` step, or call the lab with `scripts/ci-smoke.sh`.
 
 ## What goes wrong
 

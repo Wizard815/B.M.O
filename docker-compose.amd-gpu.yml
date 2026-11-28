@@ -1,0 +1,12 @@
+# Gives bmo-docker an AMD GPU so runs can render on it (docs/gpu.md).
+# Turn it on in .env:  COMPOSE_FILE=docker-compose.yml:docker-compose.amd-gpu.yml
+# and set BMO_GPU=amd plus BMO_GPU_DEVICES to the same device paths.
+# The defaults are MI50 #2 on the homelab (PCI b1:00.0 = card3 / renderD130);
+# MI50 #1 (card1 / renderD128) stays with the language models.
+services:
+  bmo-docker:
+    devices:
+      - /dev/net/tun
+      - /dev/kfd
+      - ${BMO_GPU_CARD:-/dev/dri/card3}
+      - ${BMO_GPU_RENDER:-/dev/dri/renderD130}

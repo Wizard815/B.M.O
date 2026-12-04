@@ -13,12 +13,12 @@
    Set `BMO_TOKEN` to a long random string (`openssl rand -hex 32`) and
    `BMO_PUBLIC_URL` to the address you open it at.
 
-2. Start it: `docker compose up -d`. This starts `bmo` (the lab, port 8070)
-   and `bmo-docker` (its own rootless Docker). The compose file joins `bmo` to
+2. Start it: `docker compose up -d --build`. This starts one container, `bmo`:
+   the lab (port 8070) and its own rootless Docker inside it. The compose file joins `bmo` to
    `ai_net` too, so Hermes Studio and other apps there can reach it as
    `http://bmo:8070`.
 
-3. Build the runner image inside `bmo-docker`: `./scripts/build-runner.sh`.
+3. Build the runner image inside B.M.O's own Docker: `./scripts/build-runner.sh`.
    It downloads Godot and Godot MCP Runtime, so it takes a few minutes the
    first time.
 
@@ -51,10 +51,10 @@ the runner image does not include yet.
 Tests should never slow down your models, Plex or anything else on Unraid.
 B.M.O does that in layers:
 
-- **A hard cap on all tests together.** Every run lives inside `bmo-docker`,
+- **A hard cap on all tests together.** Every run lives inside B.M.O's own Docker,
   and the compose file caps it at `BMO_TOTAL_CPUS` cores (4) and
   `BMO_DOCKER_MEMORY` (10 GB). No mix of runs can go past that.
-- **Tests give way.** `bmo-docker` has a quarter of a normal container's CPU
+- **Tests give way.** `bmo` has a quarter of a normal container's CPU
   weight and low disk priority, so when something else wants the CPU or the
   disk, it wins. If memory runs out, the kernel kills a test first.
 - **A budget inside the lab.** Runs hold their cores and memory from
@@ -80,8 +80,8 @@ Runs render on the CPU. That's fine for checking behaviour. The GPU plan in
 
 | What you see | Why | Fix |
 | --- | --- | --- |
-| Run fails with "No such image: bmo-runner:4.7.2" | The runner image was never built inside `bmo-docker` (the host's images don't count) | `./scripts/build-runner.sh` |
-| `bmo-docker` keeps restarting | Rootless Docker needs `/dev/net/tun` and `privileged` | Check `ls /dev/net/tun` on Unraid; keep `privileged: true` |
+| Run fails with "No such image: bmo-runner:4.7.2" | The runner image was never built inside B.M.O's own Docker (the host's images don't count) | `./scripts/build-runner.sh` |
+| `bmo` keeps restarting (the inner Docker won't start) | Rootless Docker needs `/dev/net/tun` and `privileged` | Check `ls /dev/net/tun` on Unraid; keep `privileged: true` |
 | Run fails while cloning, "repo host ... is not in BMO_REPO_HOSTS" | The host isn't allowed | Add it to `BMO_REPO_HOSTS` |
 | Clone of a private Forgejo repo asks for a password | No token for that host | Set `BMO_GIT_TOKEN` (read-only) and add the host to `BMO_GIT_TOKEN_HOSTS` |
 | "all 3 run slots are busy" | `BMO_MAX_RUNS` live runs | Stop one on the dashboard, or raise the limit if the Xeon has room |
@@ -94,8 +94,8 @@ Runs render on the CPU. That's fine for checking behaviour. The GPU plan in
 
 ## What a run can reach
 
-Each run is a container in `bmo-docker` with all Linux capabilities dropped,
+Each run is a container in B.M.O's own Docker with all Linux capabilities dropped,
 `no-new-privileges`, a memory, CPU and process limit, and no folders from
 Unraid mounted. The project is copied in, never mounted. Runs can reach the
-network through `bmo-docker` (the same as any container), which a game that
+network through `bmo` (the same as any container), which a game that
 downloads things needs. Locking runs off the LAN is a later step.

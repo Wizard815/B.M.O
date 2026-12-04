@@ -19,7 +19,7 @@ Dashboard. Go 1.24, one module, no build step for the page
 
 ## Rules
 
-- **Runs never touch Unraid's Docker.** The lab talks only to `bmo-docker`.
+- **Runs never touch Unraid's Docker.** The lab talks only to its own rootless Docker inside the `bmo` container.
   Never mount the host socket or host folders into runs.
 - **Runs stay locked down:** all capabilities dropped, `no-new-privileges`,
   memory, CPU and process limits, project copied in (never mounted).

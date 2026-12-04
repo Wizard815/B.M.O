@@ -25,7 +25,7 @@ You, in a browser ────────────────────�
                                           │  Godot Dashboard, SQLite run store
                                           │
                                           ▼ starts and removes run containers
-                               bmo-docker (rootless Docker, its own daemon)
+                               its own rootless Docker, in the same container
                                  ├─ run: Godot + Xvfb + noVNC + MCP Runtime
                                  └─ run: ...            (deleted when done)
 Overseer ── reads /api/runs with a read-only token
@@ -40,8 +40,9 @@ Overseer ── reads /api/runs with a read-only token
   keeps Godot MCP Runtime going.
 - `runner/`: the runner image, the probe and a small demo game.
 
-The lab only talks to its own Docker sidecar (`bmo-docker`), never to
-Unraid's Docker socket, so a run cannot see or touch your other containers.
+B.M.O is one container: the lab and its own rootless Docker run inside it.
+The lab only talks to that inner Docker, never to Unraid's Docker socket, so a
+run cannot see or touch your other containers.
 
 ## Quick start (Unraid)
 
@@ -49,7 +50,7 @@ Unraid's Docker socket, so a run cannot see or touch your other containers.
 git clone https://github.com/Wizard815/B.M.O && cd B.M.O
 cp .env.example .env          # set BMO_TOKEN: openssl rand -hex 32
 docker compose up -d
-./scripts/build-runner.sh     # builds the runner image inside bmo-docker
+./scripts/build-runner.sh     # builds the runner image inside B.M.O's own Docker
 ```
 
 Open `http://<unraid>:8070`, sign in with `BMO_TOKEN`, and press **Start run**

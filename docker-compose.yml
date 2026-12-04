@@ -1,7 +1,8 @@
-# B.M.O on Unraid: the lab, and its own rootless Docker for test runs.
+# B.M.O on Unraid: ONE container, the lab and its own rootless Docker where
+# test runs live. Runs never see or touch Unraid's Docker.
 #   cp .env.example .env   (set BMO_TOKEN at least)
-#   docker compose up -d
-#   ./scripts/build-runner.sh   (builds the runner image inside bmo-docker)
+#   docker compose up -d --build
+#   ./scripts/build-runner.sh   (builds the runner image inside B.M.O's Docker)
 # Dashboard: http://<unraid>:8070   MCP for agents: http://<unraid>:8070/mcp
 services:
   bmo:
@@ -9,33 +10,12 @@ services:
     image: bmo:latest
     container_name: bmo
     restart: unless-stopped
+    privileged: true # rootless dockerd still needs it to set up its user namespace
+    devices:
+      - /dev/net/tun
     ports:
       - "${BMO_PORT:-8070}:8070"
     env_file: .env
-    environment:
-      - BMO_DOCKER_HOST=unix:///run/bmo-docker/docker.sock
-      - BMO_RUN_HOST=bmo-docker
-    volumes:
-      - bmo-data:/data
-      - bmo-docker-sock:/run/bmo-docker
-    networks: [default, ai_net]
-    depends_on:
-      bmo-docker:
-        condition: service_started
-
-  # Runs live here, not in Unraid's Docker: B.M.O can start and remove test
-  # containers but never sees or touches your other containers. Rootless, so
-  # a run that escapes its container is still an unprivileged user.
-  bmo-docker-init:
-    image: alpine:3.20
-    command: ["chown", "1000:1000", "/run/bmo-docker"]
-    volumes:
-      - bmo-docker-sock:/run/bmo-docker
-  bmo-docker:
-    image: docker:29.9.2-dind-rootless
-    container_name: bmo-docker
-    restart: unless-stopped
-    privileged: true # rootless dockerd still needs it to set up its user namespace
     # Every run lives inside this container, so these caps hold for all runs
     # together: tests can't take more than this from the rest of the server,
     # and they give way when something else needs the CPU, disk or memory.
@@ -47,35 +27,13 @@ services:
     oom_score_adj: 500   # if memory runs out, the kernel kills tests first
     # Keep tests off the cores your other containers use, e.g. "12-19":
     # cpuset: "12-19"
-    devices:
-      - /dev/net/tun
-    environment:
-      - DOCKER_TLS_CERTDIR=
-      - XDG_RUNTIME_DIR=/run/bmo-docker
-    command: ["--host=unix:///run/bmo-docker/docker.sock"]
     volumes:
-      - bmo-docker-sock:/run/bmo-docker
-      - bmo-docker-data:/home/rootless/.local/share/docker
-    depends_on:
-      bmo-docker-init:
-        condition: service_completed_successfully
-
-  # Builds the runner image inside bmo-docker: scripts/build-runner.sh
-  runner-build:
-    image: docker:29.9.2-cli
-    profiles: ["build"]
-    working_dir: /src
-    environment:
-      - DOCKER_HOST=unix:///run/bmo-docker/docker.sock
-    volumes:
-      - .:/src:ro
-      - bmo-docker-sock:/run/bmo-docker
-    entrypoint: ["docker", "build", "-f", "runner/Dockerfile"]
-    command: ["--build-arg", "GODOT_VERSION=${BMO_GODOT:-4.7.2}", "-t", "bmo-runner:${BMO_GODOT:-4.7.2}", "."]
+      - bmo-data:/data
+      - bmo-docker-data:/home/rootless/.local/share/docker   # runner image and runs
+    networks: [default, ai_net]
 
 volumes:
   bmo-data:
-  bmo-docker-sock:
   bmo-docker-data:
 
 networks:

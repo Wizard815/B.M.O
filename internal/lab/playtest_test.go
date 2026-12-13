@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -89,6 +90,21 @@ func fakeBot(raw json.RawMessage) mcp.CallResult {
 		} else {
 			out = map[string]any{"done": true, "notes": notes}
 		}
+	case "vstart":
+		out = map[string]any{"game": "BMO Demo", "buttons": 2, "frame": "ZnJhbWUw", "controls": []any{
+			map[string]any{"action": "jump", "keys": []any{"Space", "W"}}, map[string]any{"action": "ui_cancel", "keys": []any{"Escape"}}}}
+	case "vstep":
+		visionSteps.Lock()
+		visionSteps.got = append(visionSteps.got, cfg)
+		n := len(visionSteps.got)
+		visionSteps.Unlock()
+		issues := []any{}
+		if n == 3 {
+			issues = append(issues, map[string]any{"kind": "glitch", "text": "the player went through Wall (clipped through a wall) while pressing Right", "where": "Wall"})
+		}
+		out = map[string]any{"frame": "ZnJhbWU" + itoa(n), "issues": issues, "deaths": 0}
+	case "vstop":
+		out = map[string]any{"ok": true}
 	default:
 		return mcp.ErrorResult("unknown job")
 	}
@@ -97,6 +113,11 @@ func fakeBot(raw json.RawMessage) mcp.CallResult {
 }
 
 func init() { pause = 50 * time.Millisecond }
+
+var visionSteps struct {
+	sync.Mutex
+	got []map[string]any
+}
 
 func startRun(t *testing.T, m *Manager) string {
 	t.Helper()

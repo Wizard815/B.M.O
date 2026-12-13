@@ -76,6 +76,16 @@ type Config struct {
 
 	// Playtests.
 	DieFast time.Duration // a death sooner than this after spawning is noted as too hard
+
+	// The vision playtester: a game-playing model (Lumine2) reached over
+	// an OpenAI-compatible API, Argos by default. Off when VisionURL is "".
+	VisionURL        string   // e.g. http://argos:8080/v1
+	VisionKey        string   // sent as a bearer token to VisionURL only
+	VisionServer     string   // argos (B.M.O keeps the frame history) or lumine (the official server keeps it)
+	VisionModels     []string // offered first in the model picker; the first is the default
+	VisionWidth      int      // frame width sent to the model (default 640)
+	VisionHistory    int      // frames of history sent each step on an argos server (default 8)
+	VisionMaxMinutes int      // wall-clock limit for one vision playtest (default 30)
 }
 
 // UseWorkshop says whether runs go to Workshop.

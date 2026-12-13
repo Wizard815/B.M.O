@@ -158,11 +158,16 @@ func LabTools() []mcp.Tool {
 		{
 			Name: "bmo_playtest",
 			Description: "Playtest the run with B.M.O's bot and file what it finds as notes (see bmo_feedback). Levels: basic (restart the game, look at the first screen, press every button, mash keys and clicks for seconds, watch for errors, crashes, deaths and frame-rate drops); " +
-				"todo (run a to-do list, one step a line: " + todoHelp + "); advanced (basic plus broken animation tracks such as missing hand bones, missing pictures and meshes, cut-off or off-screen text, overlapping buttons, a walking test for cramped spots, health out of bounds, and the game's own res://bmo/playtest.gd or script). " +
+				"todo (run a to-do list, one step a line: " + todoHelp + "); advanced (basic plus broken animation tracks such as missing hand bones, missing pictures and meshes, cut-off or off-screen text, overlapping buttons, a walking test for cramped spots, health out of bounds, and the game's own res://bmo/playtest.gd or script); " +
+				"vision (a game-playing model such as Lumine2 plays by sight for seconds of game time, the game paused while it looks; needs BMO_VISION_URL; see bmo_vision_models). " +
 				"Waits up to about 50 s; if it is still going, bmo_feedback shows its progress. Then play the game yourself and add your own notes with bmo_note.",
 			InputSchema: obj(map[string]any{
 				"run_id":    runIDProp,
-				"level":     map[string]any{"type": "string", "enum": PlaytestLevels, "description": "basic (default), todo or advanced."},
+				"level":     map[string]any{"type": "string", "enum": PlaytestLevels, "description": "basic (default), todo, advanced or vision."},
+				"model":     str("For level vision: the model to ask (bmo_vision_models lists them). Default: the first of BMO_VISION_MODELS."),
+				"goal":      str("For level vision: what the model should try, in plain words, e.g. \"get past the first gap and reach the door\"."),
+				"mode":      map[string]any{"type": "string", "enum": []string{"adaptive", "instant"}, "description": "For level vision: adaptive (thinks when it needs to, default) or instant (actions only, faster)."},
+				"game":      str("For level vision: the game's name for the model. Default: the project's name."),
 				"seconds":   map[string]any{"type": "integer", "description": "How long to mash buttons, 3 to 120. Default 20."},
 				"todo":      str("For level todo: the steps, one a line, e.g. \"click Start\\nhold Right 2\\nsee Level 1\\ncheck Player:health == 100\"."),
 				"script":    str("For level advanced: a GDScript playtest, extends RefCounted with func play(bot). bot has hold, press, click, click_at, type_text, wait, see, node, player, fps, expect(ok, kind, text) and note(kind, text). Default: the game's res://bmo/playtest.gd, if it has one."),
@@ -178,6 +183,11 @@ func LabTools() []mcp.Tool {
 			Description: "Turn a note's recorded inputs into a replay test: a GDScript file for the game's bmo/replays/ folder. Every playtest plays it back and files the problem again while it's still there. " +
 				"Notes from button presses and mashing have recorded inputs.",
 			InputSchema: obj(map[string]any{"run_id": runIDProp, "note": map[string]any{"type": "integer", "description": "The note number (#n in bmo_feedback)."}}, "note"),
+		},
+		{
+			Name:        "bmo_vision_models",
+			Description: "The models the vision playtest can use (from BMO_VISION_MODELS and the model server's list, Lumine ones first).",
+			InputSchema: obj(map[string]any{}),
 		},
 		{
 			Name: "bmo_scan",

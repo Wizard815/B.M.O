@@ -300,6 +300,14 @@ func (w *Web) Handler() http.Handler {
 		}
 		_ = zw.Close()
 	}))
+	mux.HandleFunc("GET /api/vision", w.need("read", func(rw http.ResponseWriter, r *http.Request) {
+		if w.M.cfg.VisionURL == "" {
+			writeJSON(rw, map[string]any{"enabled": false})
+			return
+		}
+		list, _ := w.M.VisionModels(r.Context())
+		writeJSON(rw, map[string]any{"enabled": true, "server": orDefault(w.M.cfg.VisionServer, "argos"), "models": list})
+	}))
 	mux.HandleFunc("GET /api/runs/{id}/scan", w.need("full", func(rw http.ResponseWriter, r *http.Request) {
 		res, err := w.M.Scan(r.Context(), r.PathValue("id"))
 		if err != nil {

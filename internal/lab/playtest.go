@@ -44,7 +44,7 @@ var pause = time.Second
 
 // Playtest levels, from simplest to most thorough. An agent playing the game
 // over MCP is the fourth level; it files notes with bmo_note.
-var PlaytestLevels = []string{"basic", "todo", "advanced"}
+var PlaytestLevels = []string{"basic", "todo", "advanced", "vision"}
 
 // PlaytestRequest says how to playtest a run.
 type PlaytestRequest struct {
@@ -58,6 +58,12 @@ type PlaytestRequest struct {
 	Seed     int64  `json:"seed"`      // for the random button mashing
 	Preset   string `json:"preset"`    // a preset test: auto, menus, platformer, topdown, 3d; "none" for none
 	Rounds   int    `json:"rounds"`    // mash this many times with different seeds, 1 to 5
+
+	// vision: a game-playing model plays by sight.
+	Model string `json:"model"` // the model to ask, e.g. lumine2 (default: the first of BMO_VISION_MODELS)
+	Goal  string `json:"goal"`  // what the model should try to do, in plain words
+	Mode  string `json:"mode"`  // adaptive (thinks when it needs to, default) or instant (actions only)
+	Game  string `json:"game"`  // the game's name for the prompt (default: the project's name)
 }
 
 // PlaytestStatus is a playtest in progress or finished.
@@ -106,7 +112,29 @@ func checkPlaytest(r *PlaytestRequest) ([]todoStep, error) {
 		}
 	}
 	if !contains(PlaytestLevels, req.Level) {
-		return nil, fmt.Errorf("level must be basic, todo or advanced (an agent playing over MCP is the fourth level: play, then file bmo_note)")
+		return nil, fmt.Errorf("level must be basic, todo, advanced or vision (an agent playing over MCP is the fourth level: play, then file bmo_note)")
+	}
+	if req.Level == "vision" {
+		req.Mode = strings.ToLower(strings.TrimSpace(req.Mode))
+		if req.Mode == "" {
+			req.Mode = "adaptive"
+		}
+		if req.Mode != "adaptive" && req.Mode != "instant" {
+			return nil, fmt.Errorf("mode must be adaptive or instant")
+		}
+		if req.Seconds == 0 {
+			req.Seconds = 30
+		}
+		if req.Seconds < 1 || req.Seconds > 300 {
+			return nil, fmt.Errorf("seconds (of game time) must be from 1 to 300 for a vision playtest")
+		}
+		if len(req.Goal) > 2000 || len(req.Model) > 200 || len(req.Game) > 200 {
+			return nil, fmt.Errorf("goal, model or game is too long")
+		}
+		if strings.ContainsAny(req.Model, "\r\n") {
+			return nil, fmt.Errorf("model must be one line")
+		}
+		return nil, nil
 	}
 	var steps []todoStep
 	if req.Level == "todo" {
@@ -153,6 +181,9 @@ func (m *Manager) StartPlaytest(id string, req PlaytestRequest, by string) (<-ch
 	if err != nil {
 		return nil, err
 	}
+	if req.Level == "vision" && m.cfg.VisionURL == "" {
+		return nil, fmt.Errorf("the vision playtest needs a model server: set BMO_VISION_URL (Argos's /v1) and load Lumine2 there (docs/vision.md)")
+	}
 	r, err := m.db.GetRun(id)
 	if err != nil {
 		return nil, fmt.Errorf("no run %s", id)
@@ -180,7 +211,11 @@ func (m *Manager) StartPlaytest(id string, req PlaytestRequest, by string) (<-ch
 	m.mu.Unlock()
 
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+		limit := 10 * time.Minute
+		if req.Level == "vision" {
+			limit = time.Duration(max(m.cfg.VisionMaxMinutes, 30)+10) * time.Minute
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), limit)
 		defer cancel()
 		t := &tester{m: m, id: id, req: req, p: p, by: "bmo-bot " + req.Level, ctx: ctx}
 		err := t.run(steps)
@@ -533,6 +568,14 @@ func (t *tester) run(steps []todoStep) error {
 	t.logN = t.m.db.LastLogN(t.id)
 	if t.req.Level == "todo" {
 		return t.runTodo(steps)
+	}
+	if t.req.Level == "vision" {
+		if err := t.vision(); err != nil {
+			return err
+		}
+		t.shot("end")
+		t.did("Done: %d new notes", t.found())
+		return nil
 	}
 	deep := t.req.Level == "advanced"
 

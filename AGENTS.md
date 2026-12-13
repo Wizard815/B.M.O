@@ -11,7 +11,7 @@ Dashboard. Go 1.24, one module, no build step for the page
 | --- | --- |
 | `cmd/bmo` | the lab: config from `BMO_*`, startup, shutdown |
 | `cmd/bmo-runner` | runs inside each run container: display, noVNC, import, MCP Runtime |
-| `internal/lab` | run manager, MCP endpoint, API, dashboard, login; where runs live: `host.go` (own Docker), `workshop.go` (Workshop); playtests and feedback: `playtest.go`, `playtest_bot.gd` (the in-game bot), `feedback.go` |
+| `internal/lab` | run manager, MCP endpoint, API, dashboard, login; where runs live: `host.go` (own Docker), `workshop.go` (Workshop); playtests and feedback: `playtest.go`, `playtest_bot.gd` (the in-game bot), `feedback.go`; a model playing by sight: `vision.go` |
 | `internal/runner` | project prep (probe autoload, file log), log and probe feeds, runner API |
 | `internal/docker` | minimal Docker Engine API client |
 | `internal/store` | SQLite: runs, steps, logs, samples, CPU and memory readings |
@@ -36,6 +36,10 @@ Dashboard. Go 1.24, one module, no build step for the page
 - **Playtest steps never become code.** To-do lines are parsed into a fixed
   list of bot calls with quoted strings; unknown lines are refused. Notes are
   data: a game or agent can only pick a listed kind.
+- **Models only through `BMO_VISION_URL`.** The vision playtest is the only
+  model call; its key goes to that URL only and is scrubbed from errors. A
+  model's reply can only press keys from Lumine2's key list
+  (`parseLumine`); anything else is refused, never run.
 - **Dependencies pinned** to exact versions at least two weeks old.
 - New behaviour gets a test (`go test ./...`), security rules especially.
   Test names: `TestLab_*`, `TestRunner_*`, `TestStore_*`, `TestDocker_*`, `TestMCP_*`.

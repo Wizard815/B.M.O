@@ -49,7 +49,9 @@ script, or an agent playing over MCP), and so can you, agents and the game
 itself ([docs/playtest.md](docs/playtest.md)). The simple way: start a run with
 **Playtest right away** and read the list. Preset tests (menus, platformer,
 top-down, 3D) need nothing in the game; a game can ship its own tests in
-`bmo/tests/`, and any note B.M.O saw can become a replay test.
+`bmo/tests/`, and any note B.M.O saw can become a replay test. Level 5 lets a
+game-playing model (Lumine2, on Argos's MI50) play by sight, with the game
+paused while it thinks ([docs/vision.md](docs/vision.md)).
 
 Workshop runs the containers: B.M.O is a caller there with its own key and
 limits, and reaches each run's runner and live view through Workshop
@@ -75,6 +77,7 @@ with no repo to try the demo game. Then connect an agent: see
 - [docs/workshop.md](docs/workshop.md): runs on Workshop (the key, the limits, what goes wrong)
 - [docs/setup.md](docs/setup.md): install, update, Godot versions, what goes wrong
 - [docs/playtest.md](docs/playtest.md): playtests (button masher, to-do list, advanced checks, an agent) and playtester feedback
+- [docs/vision.md](docs/vision.md): a game-playing model (Lumine2) plays by sight in lockstep; Argos and official-server setups
 - [docs/agents.md](docs/agents.md): connect Hermes, Claude Code, Studio and Forgejo CI
 - [docs/config.md](docs/config.md): every `BMO_*` setting
 - [docs/gpu.md](docs/gpu.md): real frame rates on the NVIDIA P4

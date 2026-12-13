@@ -4,7 +4,8 @@ extends RefCounted
 ## Jobs: scan (what's on screen, plus deep checks), click (press one button
 ## like a player would), move (can the player move each way), mash (random
 ## buttons for a while, watching the player), replay (play back a recorded
-## trace, watching the same way), user (run a playtest script).
+## trace, watching the same way), user (run a playtest script), and vstart,
+## vstep, vstop (lockstep play for a game-playing model, see vision.go).
 ## The checks while mashing borrow ideas from MIT-licensed projects:
 ## playtest-agent (soft lock, teleport, clip-through, resources never
 ## negative) and godot-playtest (replaying a verified session as a test).
@@ -33,6 +34,12 @@ func execute(scene_tree: SceneTree) -> Variant:
 			out = await bot.replay(cfg.get("trace", []))
 		"user":
 			out = await bot.run_user(SOURCE)
+		"vstart":
+			out = await bot.vision_start()
+		"vstep":
+			out = await bot.vision_step()
+		"vstop":
+			out = await bot.vision_stop()
 		_:
 			out = {"error": "unknown job " + JOB}
 	out["notes"] = bot.notes
@@ -47,6 +54,7 @@ class Bot extends RefCounted:
 	var trail: Array = []
 	var rng := RandomNumberGenerator.new()
 	var _t0 := 0
+	var _vt := -1.0 # game time in a vision playtest (the game is paused between steps)
 	var _step := ""
 
 	func _init(t: SceneTree, c: Dictionary) -> void:
@@ -72,6 +80,8 @@ class Bot extends RefCounted:
 
 	## Seconds since this script started.
 	func secs() -> float:
+		if _vt >= 0.0:
+			return _vt
 		return (Time.get_ticks_msec() - _t0) / 1000.0
 
 	## A node by path (from the scene), name or button text.
@@ -829,6 +839,162 @@ class Bot extends RefCounted:
 			return
 		w.said[key] = true
 		w.out.issues.append({"kind": kind, "text": text, "where": where, "t": secs(), "trace": w.trace.duplicate()})
+
+	# ---------- vision playtest: lockstep for a game-playing model ----------
+	# The game is paused (tree.paused) while the model looks at a frame. A
+	# step runs exactly 200 ms of game time: six 33 ms slices, each with its
+	# keys held, then pauses again and sends back the next frame. A node
+	# under the root (BmoStepper) keeps the held keys, the cursor, the game
+	# clock and the watcher between steps.
+
+	func vision_start() -> Dictionary:
+		var st := tree.root.get_node_or_null("BmoStepper")
+		if st == null:
+			st = Node.new()
+			st.name = "BmoStepper"
+			st.process_mode = Node.PROCESS_MODE_ALWAYS
+			tree.root.add_child(st)
+		var vp := tree.root.get_visible_rect().size
+		_vt = 0.0
+		st.set_meta("held", [])
+		st.set_meta("cursor", vp / 2.0)
+		st.set_meta("gt", 0.0)
+		st.set_meta("w", _watcher())
+		st.set_meta("sent", 0)
+		tree.paused = true
+		var controls: Array = []
+		for a in InputMap.get_actions():
+			var keys: Array = []
+			for ev in InputMap.action_get_events(a):
+				if ev is InputEventKey:
+					var code: int = ev.physical_keycode if ev.physical_keycode != KEY_NONE else ev.keycode
+					if code != KEY_NONE:
+						keys.append(OS.get_keycode_string(code))
+				elif ev is InputEventMouseButton:
+					var mb: String = {MOUSE_BUTTON_LEFT: "LB", MOUSE_BUTTON_RIGHT: "RB", MOUSE_BUTTON_MIDDLE: "MB"}.get(ev.button_index, "")
+					if mb != "":
+						keys.append(mb)
+			if keys.size() > 0:
+				controls.append({"action": String(a), "keys": keys})
+		var buttons := 0
+		for n in _all(tree.root):
+			if n is BaseButton and n.is_visible_in_tree():
+				buttons += 1
+		var fr: String = await _frame()
+		return {"controls": controls, "buttons": buttons, "game": str(ProjectSettings.get_setting("application/config/name", "")), "frame": fr}
+
+	func vision_step() -> Dictionary:
+		var st := tree.root.get_node_or_null("BmoStepper")
+		if st == null:
+			return {"error": "the vision stepper is gone (did the game restart?)"}
+		var w: Dictionary = st.get_meta("w")
+		_vt = float(st.get_meta("gt", 0.0))
+		var vp := tree.root.get_visible_rect().size
+		var held: Array = st.get_meta("held", [])
+		var cursor: Vector2 = st.get_meta("cursor", vp / 2.0)
+		var chunks: Array = cfg.get("chunks", [])
+		# Lumine2 moves the mouse in OS counts for a 1920-wide screen.
+		var k := vp.x / 1920.0
+		var d := Vector2(float(cfg.get("dx", 0)), float(cfg.get("dy", 0))) * k / 6.0
+		var wheel := int(cfg.get("wheel", 0))
+		var per: int = maxi(1, int(round(Engine.physics_ticks_per_second / 30.0)))
+		tree.paused = false
+		for i in 6:
+			var want: Array = []
+			if i < chunks.size() and chunks[i] is Array:
+				for key in chunks[i]:
+					want.append(str(key))
+			for key in held:
+				if not want.has(key):
+					_vkey(key, false, cursor, want)
+			for key in want:
+				if not held.has(key):
+					_vkey(key, true, cursor, want)
+			held = want
+			if d != Vector2.ZERO:
+				cursor = (cursor + d).clamp(Vector2.ZERO, vp)
+				var win: Vector2 = tree.root.get_final_transform() * cursor
+				var mm := InputEventMouseMotion.new()
+				mm.position = win
+				mm.global_position = win
+				mm.relative = d
+				mm.screen_relative = d
+				mm.button_mask = _vmask(want)
+				Input.parse_input_event(mm)
+			if i == 0 and wheel != 0:
+				for n in maxi(1, absi(wheel) / 120):
+					var wb := InputEventMouseButton.new()
+					wb.button_index = MOUSE_BUTTON_WHEEL_UP if wheel > 0 else MOUSE_BUTTON_WHEEL_DOWN
+					wb.position = tree.root.get_final_transform() * cursor
+					wb.global_position = wb.position
+					wb.pressed = true
+					Input.parse_input_event(wb)
+					var wu := wb.duplicate()
+					wu.pressed = false
+					Input.parse_input_event(wu)
+			for f in per:
+				await tree.physics_frame
+			_vt += 1.0 / 30.0
+			_tick(w, " ".join(held))
+		tree.paused = true
+		st.set_meta("held", held)
+		st.set_meta("cursor", cursor)
+		st.set_meta("gt", _vt)
+		var issues: Array = w.out.issues
+		var sent := int(st.get_meta("sent", 0))
+		st.set_meta("sent", issues.size())
+		var fresh: Array = []
+		for j in range(sent, issues.size()):
+			var it: Dictionary = issues[j].duplicate()
+			it.erase("trace")
+			fresh.append(it)
+		var fr: String = await _frame()
+		return {"frame": fr, "issues": fresh, "deaths": w.out.deaths.size(), "t": _vt}
+
+	func vision_stop() -> Dictionary:
+		var st := tree.root.get_node_or_null("BmoStepper")
+		if st:
+			var cursor: Vector2 = st.get_meta("cursor", Vector2.ZERO)
+			for key in st.get_meta("held", []):
+				_vkey(key, false, cursor, [])
+			st.queue_free()
+		tree.paused = false
+		return {"ok": true}
+
+	func _vmask(keys: Array) -> int:
+		var m := 0
+		if keys.has("LB"):
+			m |= MOUSE_BUTTON_MASK_LEFT
+		if keys.has("RB"):
+			m |= MOUSE_BUTTON_MASK_RIGHT
+		if keys.has("MB"):
+			m |= MOUSE_BUTTON_MASK_MIDDLE
+		return m
+
+	func _vkey(key: String, down: bool, cursor: Vector2, now: Array) -> void:
+		var b: int = {"LB": MOUSE_BUTTON_LEFT, "RB": MOUSE_BUTTON_RIGHT, "MB": MOUSE_BUTTON_MIDDLE}.get(key, 0)
+		if b == 0:
+			send(key, down)
+			return
+		var ev := InputEventMouseButton.new()
+		ev.button_index = b
+		ev.position = tree.root.get_final_transform() * cursor
+		ev.global_position = ev.position
+		ev.pressed = down
+		ev.button_mask = _vmask(now)
+		Input.parse_input_event(ev)
+
+	## The current frame as a JPEG (base64), scaled down to cfg.width.
+	func _frame() -> String:
+		await tree.process_frame
+		await tree.process_frame
+		var img := tree.root.get_texture().get_image()
+		if img == null or img.is_empty():
+			return ""
+		var width := int(cfg.get("width", 640))
+		if width > 0 and img.get_width() > width:
+			img.resize(width, maxi(1, int(img.get_height() * width / img.get_width())), Image.INTERPOLATE_BILINEAR)
+		return Marshalls.raw_to_base64(img.save_jpg_to_buffer(0.8))
 
 	func run_user(src: String) -> Dictionary:
 		var s: GDScript

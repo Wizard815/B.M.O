@@ -241,6 +241,7 @@ async function runPage(id) {
       <button type="button" data-level="todo" aria-pressed="false">2 · To-do list</button>
       <button type="button" data-level="advanced" aria-pressed="false">3 · Advanced checks</button>
       <button type="button" data-level="agent" aria-pressed="false">4 · An agent plays it</button>
+      <button type="button" data-level="vision" aria-pressed="false">5 · A model plays by sight</button>
     </div>
     <p id="ptwhat" class="muted" style="font-size:13px"></p>
     <div id="ptform"></div>
@@ -304,6 +305,7 @@ async function runPage(id) {
     basic: "Starts the game, looks at the first screen, presses every button and mashes keys and clicks. Finds errors, crashes, dead buttons, early deaths and frame-rate drops.",
     todo: "Your steps, one a line, run in order. A step that doesn't work becomes a note.",
     advanced: "The button masher plus deep checks: animation tracks that point at missing nodes or bones (broken hands), missing pictures and meshes, cut-off or off-screen text, overlapping buttons, a walking test for cramped spots, health out of bounds, and the game's own bmo/playtest.gd.",
+    vision: "A game-playing model (Lumine2) watches the screen and plays with keyboard and mouse. The game pauses while the model looks and then runs 200 ms at a time, so a slow model on the MI50 still keeps up. B.M.O's checks watch the whole time; the model's thoughts show below.",
     agent: "An agent (Hermes, Claude Code) plays the game over MCP like a first-time player and files notes in its own words. Ask it with the playtest prompt below.",
   };
   const drawForm = () => {
@@ -376,6 +378,21 @@ async function runPage(id) {
         } catch (err) { st.textContent = err.message; st.className = "status err"; }
       };
     }
+    if (level === "vision") {
+      $("#ptform").innerHTML = `<p id="vwait" class="muted">Asking B.M.O which models it can use…</p>`;
+      api("/api/vision").then(v => {
+        if (!$("#vwait")) return;
+        if (!v.enabled) { $("#ptform").innerHTML = `<p>No model server is set up. Set <b>BMO_VISION_URL</b> to Argos's /v1 and load Lumine2 there (docs/vision.md).</p>`; return; }
+        $("#ptform").innerHTML = `<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(180px,1fr));align-items:end">
+          <div><label for="vmodel">Model</label><select id="vmodel">${(v.models || []).map(m => `<option>${esc(m)}</option>`).join("")}</select></div>
+          <div><label for="vmode">How it plays</label><select id="vmode"><option value="adaptive">Thinks when it needs to</option><option value="instant">Actions only (faster)</option></select></div>
+          <div><label for="ptsec">Game time to play (seconds)</label><input id="ptsec" type="number" min="1" max="300" value="30"></div>
+          <div>${go.replace(/<\/?div>/g, "")}</div></div>
+          <label for="vgoal">What should it try?</label><textarea id="vgoal" style="min-height:60px" placeholder="Play like a new player: find out what to do and try to make progress."></textarea>
+          <p class="muted" style="font-size:13px">Server: ${esc(v.server)}. Each step is 200 ms of game time; on an MI50 a step takes a few seconds, so 30 s of play takes a few minutes.</p>`;
+        $("#ptgo").disabled = ptRunning; $("#ptgo").onclick = runPlaytest;
+      }).catch(err => { $("#ptform").innerHTML = `<p class="status err">${esc(err.message)}</p>`; });
+    }
     if (level === "agent") {
       const prompt = `Playtest run ${id} in B.M.O: call bmo_use_run with run_id ${id}, then follow B.M.O's "playtest" prompt. Goals: play the first few minutes like a new player and try every button.`;
       $("#ptform").innerHTML = `<p style="margin:0 0 6px">Connect the agent to <b>${esc(info ? info.mcp_url : "/mcp")}</b> with BMO_TOKEN, then send it this (or pick the <b>playtest</b> prompt in its MCP menu):</p>
@@ -397,6 +414,7 @@ async function runPage(id) {
     if ($("#ptrounds")) body.rounds = Number($("#ptrounds").value) || 1;
     if ($("#pttodo")) body.todo = $("#pttodo").value;
     if ($("#ptscript")) body.script = $("#ptscript").value;
+    if ($("#vmodel")) { body.model = $("#vmodel").value; body.mode = $("#vmode").value; body.goal = $("#vgoal").value.trim(); body.seconds = Number($("#ptsec").value) || 30; }
     const st = $("#ptst"); st.className = "status"; st.textContent = "Starting the playtest…";
     try { await api(`/api/runs/${id}/playtest`, {method:"POST", body:JSON.stringify(body)}); ptRunning = true; drawForm(); loadNotes(); }
     catch (err) { st.textContent = err.message; st.className = "status err"; }
@@ -407,12 +425,12 @@ async function runPage(id) {
     const p = d.playtest;
     if (p) {
       ptRunning = p.state === "running";
-      const lvl = {basic:"button masher", todo:"to-do list", advanced:"advanced"}[p.level] || p.level;
+      const lvl = {basic:"button masher", todo:"to-do list", advanced:"advanced", vision:"vision"}[p.level] || p.level;
       $("#ptst").className = "status" + (p.state === "failed" ? " err" : "");
       $("#ptst").textContent = p.state === "running" ? `The ${lvl} playtest is running (${dur(p.started)})…` :
         p.state === "failed" ? `The ${lvl} playtest stopped: ${p.error}` : `The ${lvl} playtest finished in ${dur(p.started, p.ended)} and found ${p.found} new ${p.found === 1 ? "problem" : "problems"}.`;
       const mt = p.metrics;
-      $("#ptdid").innerHTML = (mt ? `<li><b>${mt.rounds} rounds of ${mt.seconds_each} s:</b> died in ${mt.died_in}${mt.died_in ? ` (fastest 10%: ${mt.died_p10_s} s, median ${mt.died_median_s} s, slowest 10%: ${mt.died_p90_s} s)` : ""}${mt.min_fps_median ? `, lowest FPS median ${mt.min_fps_median}` : ""}</li>` : "") + (p.did || []).map(x => `<li>${esc(x)}</li>`).join("");
+      $("#ptdid").innerHTML = (mt && mt.model ? `<li><b>${esc(mt.model)}:</b> ${mt.steps} steps (${mt.game_seconds} s of game time), ${mt.model_median_s ?? "?"} s a step (median), ${mt.thoughts} thoughts, ${mt.unreadable} unreadable, ${mt.deaths} deaths</li>` : "") + (mt && !mt.model ? `<li><b>${mt.rounds} rounds of ${mt.seconds_each} s:</b> died in ${mt.died_in}${mt.died_in ? ` (fastest 10%: ${mt.died_p10_s} s, median ${mt.died_median_s} s, slowest 10%: ${mt.died_p90_s} s)` : ""}${mt.min_fps_median ? `, lowest FPS median ${mt.min_fps_median}` : ""}</li>` : "") + (p.did || []).map(x => `<li>${esc(x)}</li>`).join("");
       if ($("#ptgo")) $("#ptgo").disabled = ptRunning;
     }
     const sig = d.notes.map(n => n.n + (n.verified ? "v" : "")).join(",") + JSON.stringify(d.compare || "");

@@ -112,7 +112,7 @@ long (10th percentile, median, 90th), and the median lowest frame rate. When
 at least half the rounds die sooner than `BMO_DIE_FAST`, one `too_hard` note
 says so. Rounds times seconds can't go over 300.
 
-## Four levels
+## Five levels
 
 On the run page, under **Playtest**, or with `bmo_playtest` over MCP.
 Levels 1 to 3 restart the game first (`keep_game: true` skips that).
@@ -220,7 +220,15 @@ An agent (Hermes, Claude Code) connected to B.M.O's MCP plays the game the
 way a first-time player would, runs level 3 first, and files its own notes
 with `bmo_note`. Use the **playtest** prompt from B.M.O's MCP server (it
 takes `goals`), or copy the message from the dashboard's level 4 button.
-B.M.O itself never calls a model.
+B.M.O itself never calls a model here.
+
+### 5. A model plays by sight (`vision`)
+
+A game-playing model (Lumine2) watches the screen and plays with keyboard
+and mouse, in lockstep: the game waits while the model looks, then runs
+200 ms. B.M.O's checks watch the whole time. Off unless `BMO_VISION_URL` is
+set; this is the only level where B.M.O calls a model. See
+[vision.md](vision.md).
 
 ## Health math and deaths from the game
 

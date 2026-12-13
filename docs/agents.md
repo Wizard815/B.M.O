@@ -20,6 +20,7 @@ B.M.O's own tools:
 | `bmo_use_run` | Switch to another live run, e.g. one you started on the dashboard |
 | `bmo_run_report` | Errors and warnings from the logs, frame rate, CPU cores and memory used (average and peak against the limits), failed calls, screenshot links |
 | `bmo_playtest` | Run B.M.O's playtest bot: `level` basic (press every button, mash keys), todo (a to-do list), advanced (plus a preset test, animation, looks, movement and health checks). Both run the game's `bmo/playtest.gd`, `bmo/tests/*.gd` and `bmo/replays/*.gd`. Takes `preset` (auto, menus, platformer, topdown, 3d, none) and `rounds` (1-5). See [playtest.md](playtest.md) |
+| `bmo_vision_models` | The models the vision playtest can use (level `vision`: a model such as Lumine2 plays by sight, [vision.md](vision.md)) |
 | `bmo_scan` | What the running game has: buttons (and whether anything is connected), input actions, the player, health and resource values, its `bmo/` tests. Use it before writing a test |
 | `bmo_todo_to_test` | Turn a to-do list into a `bmo/tests/<name>.gd` file |
 | `bmo_replay_test` | A note's recorded inputs as a replay test file for the game's `bmo/replays/` |

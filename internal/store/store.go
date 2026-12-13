@@ -68,9 +68,11 @@ type Note struct {
 	Kind     string    `json:"kind"`   // cramped, looks_bad, too_hard, glitch, control, animation, numbers, slow, crash, other
 	Severity string    `json:"severity"`
 	Text     string    `json:"text"`
-	Where    string    `json:"where"` // a node path or spot in the game, when known
-	Shot     int       `json:"shot"`  // screenshot number, 0 = none
-	Step     int       `json:"step"`  // the tool call it came from, 0 = none
+	Where    string    `json:"where"`           // a node path or spot in the game, when known
+	Shot     int       `json:"shot"`            // screenshot number, 0 = none
+	Step     int       `json:"step"`            // the tool call it came from, 0 = none
+	Repro    string    `json:"repro,omitempty"` // JSON: the inputs that led to it, for a replay test
+	Verified bool      `json:"verified"`        // seen by B.M.O's bot, the game, or a second person
 }
 
 // Usage is one reading of a run container's CPU and memory.
@@ -155,7 +157,7 @@ CREATE TABLE IF NOT EXISTS usage (
 );
 CREATE TABLE IF NOT EXISTS notes (
   run_id TEXT, n INTEGER, at INTEGER, by TEXT, source TEXT, kind TEXT, severity TEXT, text TEXT, place TEXT, shot INTEGER, step INTEGER,
-  PRIMARY KEY (run_id, n)
+  repro TEXT DEFAULT '', verified INTEGER DEFAULT 0, PRIMARY KEY (run_id, n)
 );
 CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT);
 `
@@ -178,6 +180,16 @@ func Open(path string) (*Store, error) {
 		_ = db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('runs') WHERE name=?`, name).Scan(&n)
 		if n == 0 {
 			if _, err := db.Exec(`ALTER TABLE runs ADD COLUMN ` + col); err != nil {
+				return nil, fmt.Errorf("add column %s: %w", name, err)
+			}
+		}
+	}
+	for _, col := range []string{"repro TEXT DEFAULT ''", "verified INTEGER DEFAULT 0"} {
+		name := strings.Fields(col)[0]
+		var n int
+		_ = db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('notes') WHERE name=?`, name).Scan(&n)
+		if n == 0 {
+			if _, err := db.Exec(`ALTER TABLE notes ADD COLUMN ` + col); err != nil {
 				return nil, fmt.Errorf("add column %s: %w", name, err)
 			}
 		}
@@ -320,7 +332,11 @@ func (s *Store) AddNote(nt Note) (n int, added bool, err error) {
 	if err := tx.QueryRow(`SELECT COALESCE(MAX(n),0)+1 FROM notes WHERE run_id=?`, nt.RunID).Scan(&n); err != nil {
 		return 0, false, err
 	}
-	if _, err := tx.Exec(`INSERT INTO notes VALUES (?,?,?,?,?,?,?,?,?,?,?)`, nt.RunID, n, ms(nt.At), nt.By, nt.Source, nt.Kind, nt.Severity, nt.Text, nt.Where, nt.Shot, nt.Step); err != nil {
+	v := 0
+	if nt.Verified {
+		v = 1
+	}
+	if _, err := tx.Exec(`INSERT INTO notes VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`, nt.RunID, n, ms(nt.At), nt.By, nt.Source, nt.Kind, nt.Severity, nt.Text, nt.Where, nt.Shot, nt.Step, nt.Repro, v); err != nil {
 		return 0, false, err
 	}
 	if _, err := tx.Exec(`UPDATE runs SET notes=notes+1 WHERE id=?`, nt.RunID); err != nil {
@@ -331,7 +347,7 @@ func (s *Store) AddNote(nt Note) (n int, added bool, err error) {
 
 // Notes returns a run's playtester notes in the order they were filed.
 func (s *Store) Notes(runID string) ([]Note, error) {
-	rows, err := s.db.Query(`SELECT run_id,n,at,by,source,kind,severity,text,place,shot,step FROM notes WHERE run_id=? ORDER BY n`, runID)
+	rows, err := s.db.Query(`SELECT run_id,n,at,by,source,kind,severity,text,place,shot,step,repro,verified FROM notes WHERE run_id=? ORDER BY n`, runID)
 	if err != nil {
 		return nil, err
 	}
@@ -340,13 +356,31 @@ func (s *Store) Notes(runID string) ([]Note, error) {
 	for rows.Next() {
 		var nt Note
 		var at int64
-		if err := rows.Scan(&nt.RunID, &nt.N, &at, &nt.By, &nt.Source, &nt.Kind, &nt.Severity, &nt.Text, &nt.Where, &nt.Shot, &nt.Step); err != nil {
+		var v int
+		if err := rows.Scan(&nt.RunID, &nt.N, &at, &nt.By, &nt.Source, &nt.Kind, &nt.Severity, &nt.Text, &nt.Where, &nt.Shot, &nt.Step, &nt.Repro, &v); err != nil {
 			return nil, err
 		}
-		nt.At = tm(at)
+		nt.At, nt.Verified = tm(at), v == 1
 		out = append(out, nt)
 	}
 	return out, rows.Err()
+}
+
+// VerifyNote marks a note as seen again (by a second person, say).
+func (s *Store) VerifyNote(runID string, n int) (bool, error) {
+	res, err := s.db.Exec(`UPDATE notes SET verified=1 WHERE run_id=? AND n=?`, runID, n)
+	if err != nil {
+		return false, err
+	}
+	k, _ := res.RowsAffected()
+	return k > 0, nil
+}
+
+// PreviousRun is the run of the same game (repo and folder) started just
+// before this one, if any.
+func (s *Store) PreviousRun(r Run) (Run, bool) {
+	p, err := scanRun(s.db.QueryRow(`SELECT `+runCols+` FROM runs WHERE repo=? AND path=? AND created<? AND id<>? ORDER BY created DESC LIMIT 1`, r.Repo, r.Path, ms(r.Created), r.ID))
+	return p, err == nil
 }
 
 // DeleteNote removes one note, e.g. one a person filed by mistake.

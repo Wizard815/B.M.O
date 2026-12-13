@@ -3,7 +3,7 @@ package lab
 import (
 	"bytes"
 	"context"
-	_ "embed"
+	"embed"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -24,6 +24,20 @@ import (
 //go:embed playtest_bot.gd
 var botSource string
 
+// Preset tests B.M.O carries for any game: playtest scripts with
+// func play(bot), like a game's own bmo/tests/*.gd.
+//
+//go:embed presets/*.gd
+var presetFS embed.FS
+
+// Presets are the preset test names; "auto" picks one by looking at the game.
+var Presets = []string{"auto", "menus", "platformer", "topdown", "3d"}
+
+func presetSource(name string) (string, bool) {
+	b, err := presetFS.ReadFile("presets/" + name + ".gd")
+	return string(b), err == nil
+}
+
 // pause is how long the bot lets the game settle after starting it or
 // pressing a button (tests make it short).
 var pause = time.Second
@@ -42,6 +56,8 @@ type PlaytestRequest struct {
 	Scene    string `json:"scene"`     // scene to launch, default the main scene
 	KeepGame bool   `json:"keep_game"` // don't restart the game first
 	Seed     int64  `json:"seed"`      // for the random button mashing
+	Preset   string `json:"preset"`    // a preset test: auto, menus, platformer, topdown, 3d; "none" for none
+	Rounds   int    `json:"rounds"`    // mash this many times with different seeds, 1 to 5
 }
 
 // PlaytestStatus is a playtest in progress or finished.
@@ -54,6 +70,9 @@ type PlaytestStatus struct {
 	Did     []string  `json:"did"`   // what the bot did, in plain words
 	Found   int       `json:"found"` // notes it filed that weren't there already
 	Error   string    `json:"error,omitempty"`
+	// Numbers across rounds of mashing (playtest-lab style): rounds,
+	// died_in, died_p10_s, died_median_s, died_p90_s, min_fps_median.
+	Metrics map[string]any `json:"metrics,omitempty"`
 
 	done chan struct{}
 }
@@ -75,9 +94,10 @@ func (m *Manager) PlaytestOf(id string) (PlaytestStatus, bool) {
 	return p.copy(), true
 }
 
-// StartPlaytest checks the request and starts the playtest in the
-// background. Wait on the returned channel, or poll PlaytestOf.
-func (m *Manager) StartPlaytest(id string, req PlaytestRequest, by string) (<-chan struct{}, error) {
+// checkPlaytest fills in defaults and refuses a bad request.
+func checkPlaytest(r *PlaytestRequest) ([]todoStep, error) {
+	req := *r
+	defer func() { *r = req }()
 	req.Level = strings.ToLower(strings.TrimSpace(req.Level))
 	if req.Level == "" {
 		req.Level = "basic"
@@ -106,6 +126,32 @@ func (m *Manager) StartPlaytest(id string, req PlaytestRequest, by string) (<-ch
 	}
 	if req.Seed == 0 {
 		req.Seed = time.Now().UnixNano() % 1_000_000
+	}
+	req.Preset = strings.ToLower(strings.TrimSpace(req.Preset))
+	if req.Preset == "" && req.Level == "advanced" {
+		req.Preset = "auto"
+	}
+	if req.Preset != "" && req.Preset != "none" && !contains(Presets, req.Preset) {
+		return nil, fmt.Errorf("preset must be auto, menus, platformer, topdown, 3d or none")
+	}
+	if req.Rounds == 0 {
+		req.Rounds = 1
+	}
+	if req.Rounds < 1 || req.Rounds > 5 {
+		return nil, fmt.Errorf("rounds must be from 1 to 5")
+	}
+	if req.Rounds*req.Seconds > 300 {
+		return nil, fmt.Errorf("rounds × seconds is at most 300 (five minutes of mashing)")
+	}
+	return steps, nil
+}
+
+// StartPlaytest checks the request and starts the playtest in the
+// background. Wait on the returned channel, or poll PlaytestOf.
+func (m *Manager) StartPlaytest(id string, req PlaytestRequest, by string) (<-chan struct{}, error) {
+	steps, err := checkPlaytest(&req)
+	if err != nil {
+		return nil, err
 	}
 	r, err := m.db.GetRun(id)
 	if err != nil {
@@ -172,12 +218,20 @@ func (t *tester) did(format string, a ...any) {
 	t.m.mu.Unlock()
 }
 
-func (t *tester) note(kind, text, where string, shot int) {
-	src := "bot"
+func (t *tester) src() string {
 	if t.req.Level == "todo" {
-		src = "script"
+		return "script"
 	}
-	t.noteFrom(src, kind, text, where, shot, "")
+	return "bot"
+}
+
+func (t *tester) note(kind, text, where string, shot int) {
+	t.noteFrom(t.src(), kind, text, where, shot, "")
+}
+
+func clickRepro(path string) string {
+	b, _ := json.Marshal(map[string]any{"trace": []any{map[string]any{"t": 0, "click": path}}})
+	return string(b)
 }
 
 func (t *tester) found() int {
@@ -187,7 +241,16 @@ func (t *tester) found() int {
 }
 
 func (t *tester) noteFrom(src, kind, text, where string, shot int, severity string) {
-	_, added, err := t.m.AddNote(store.Note{RunID: t.id, By: t.by, Source: src, Kind: kind, Text: text, Where: where, Shot: shot, Severity: severity})
+	t.noteFull(store.Note{Source: src, Kind: kind, Text: text, Where: where, Shot: shot, Severity: severity})
+}
+
+// noteFull files a note as the bot.
+func (t *tester) noteFull(n store.Note) {
+	n.RunID, n.By = t.id, t.by
+	if n.Source == "" {
+		n.Source = "bot"
+	}
+	_, added, err := t.m.AddNote(n)
 	if err == nil && added {
 		t.m.mu.Lock()
 		t.p.Found++
@@ -398,22 +461,52 @@ type scanButton struct {
 }
 
 type scanIssue struct {
-	Kind  string `json:"kind"`
-	Text  string `json:"text"`
-	Where string `json:"where"`
+	Kind  string           `json:"kind"`
+	Text  string           `json:"text"`
+	Where string           `json:"where"`
+	Trace []map[string]any `json:"trace,omitempty"`
+}
+
+// repro turns the inputs that led to a problem into a note's repro
+// (playtest-agent keeps the action list from reset with each finding).
+func repro(trace []map[string]any) string {
+	if len(trace) == 0 {
+		return ""
+	}
+	if len(trace) > 400 {
+		trace = trace[len(trace)-400:]
+	}
+	// Start the replay at the first kept input.
+	t0, _ := trace[0]["t"].(float64)
+	out := make([]map[string]any, len(trace))
+	for i, e := range trace {
+		c := map[string]any{}
+		for k, v := range e {
+			c[k] = v
+		}
+		if f, ok := c["t"].(float64); ok {
+			c["t"] = math.Round((f-t0)*100) / 100
+		}
+		out[i] = c
+	}
+	b, _ := json.Marshal(map[string]any{"trace": out})
+	return string(b)
 }
 
 type scanResult struct {
 	Buttons []scanButton `json:"buttons"`
 	Actions []string     `json:"actions"`
 	Player  struct {
-		Path string `json:"path"`
-		Name string `json:"name"`
-		Dim  int    `json:"dim"`
+		Path     string `json:"path"`
+		Name     string `json:"name"`
+		Dim      int    `json:"dim"`
+		SideView bool   `json:"side_view"`
 	} `json:"player"`
-	Health []map[string]any `json:"health"`
-	Issues []scanIssue      `json:"issues"`
-	Notes  []scanIssue      `json:"notes"`
+	Health    []map[string]any `json:"health"`
+	Resources []map[string]any `json:"resources"`
+	Issues    []scanIssue      `json:"issues"`
+	Notes     []scanIssue      `json:"notes"`
+	Tests     []string         `json:"tests"`
 }
 
 func remarshal(in any, out any) {
@@ -478,16 +571,14 @@ func (t *tester) run(steps []todoStep) error {
 		}
 	}
 
-	// 4. Mash buttons.
-	if err := t.mash(t.req.Seconds, "mashing buttons"); err != nil {
+	// 4. Mash buttons, in one or more rounds.
+	if err := t.rounds(); err != nil {
 		return err
 	}
 
-	// 5. The game's own playtest script (advanced).
-	if deep {
-		if err := t.userScript(); err != nil {
-			return err
-		}
+	// 5. Preset test, pasted script, and the game's own tests.
+	if err := t.scripts(); err != nil {
+		return err
 	}
 	t.shot("end")
 	t.did("Done: %d new notes", t.found())
@@ -541,16 +632,16 @@ func (t *tester) pressButtons() error {
 			} else if w, ok := res["why"].(string); ok && w != "" {
 				why = "it's " + w
 			}
-			t.note("control", fmt.Sprintf("the %q button doesn't work: %s", label, why), where, 0)
+			t.noteFull(store.Note{Source: t.src(), Kind: "control", Text: fmt.Sprintf("the %q button doesn't work: %s", label, why), Where: where, Repro: clickRepro(b.Path)})
 			t.did("✗ pressed %q: nothing happened", label)
 		case res["wired"] != true:
-			t.note("control", fmt.Sprintf("the %q button does nothing: nothing is connected to it", label), where, 0)
+			t.noteFull(store.Note{Source: t.src(), Kind: "control", Text: fmt.Sprintf("the %q button does nothing: nothing is connected to it", label), Where: where, Repro: clickRepro(b.Path)})
 			t.did("✗ pressed %q: nothing is connected to it", label)
 		default:
 			t.did("✓ pressed %q", label)
 		}
 		for _, e := range t.newErrors() {
-			t.note("crash", fmt.Sprintf("pressing %q gave an error: %s", label, clip(e, 300)), where, 0)
+			t.noteFull(store.Note{Source: t.src(), Kind: "crash", Text: fmt.Sprintf("pressing %q gave an error: %s", label, clip(e, 300)), Where: where, Repro: clickRepro(b.Path)})
 		}
 		if low, usual, drop := t.fpsDrop(sN); drop {
 			t.note("slow", fmt.Sprintf("the frame rate fell to %.0f FPS after pressing %q (it was about %.0f)", low, label, usual), where, 0)
@@ -612,9 +703,19 @@ func (t *tester) moveTest() error {
 	return nil
 }
 
+// roundResult is one round of mashing, for the numbers across rounds.
+type roundResult struct {
+	DiedAt float64 // seconds into the round of the first death, -1 = lived
+	How    string
+	MinFPS float64
+	Inputs int
+}
+
 // mash presses random keys, actions and spots for seconds, in pieces of up
-// to 15 s, watching the player, health, errors and frame rate.
-func (t *tester) mash(seconds int, what string) error {
+// to 15 s, watching the player, health, errors and frame rate. Every
+// problem keeps the inputs that led to it, for a replay test.
+func (t *tester) mash(seconds int, what string, seed int64, judgeDeath bool) (roundResult, error) {
+	rr := roundResult{DiedAt: -1}
 	left := float64(seconds)
 	elapsed := 0.0
 	piece := 0
@@ -623,17 +724,17 @@ func (t *tester) mash(seconds int, what string) error {
 		left -= chunk
 		piece++
 		sN := t.m.db.LastSampleN(t.id)
-		cfg := map[string]any{"seconds": chunk, "seed": t.req.Seed + int64(piece), "actions": t.scan.Actions, "health": t.scan.Health, "clicks": true}
+		cfg := map[string]any{"seconds": chunk, "seed": seed + int64(piece), "actions": t.scan.Actions, "health": t.scan.Health, "resources": t.scan.Resources, "clicks": true}
 		res, err := t.bot("mash", cfg, "", time.Duration(chunk+20)*time.Second)
 		if err != nil {
 			if gameGone(err.Error()) {
 				if err := t.crashed(what, err.Error()); err != nil {
-					return err
+					return rr, err
 				}
 				continue
 			}
 			t.did("✗ couldn't mash: %v", err)
-			return nil
+			return rr, nil
 		}
 		var out struct {
 			Inputs int         `json:"inputs"`
@@ -646,36 +747,37 @@ func (t *tester) mash(seconds int, what string) error {
 				T     float64
 				Scene string
 			} `json:"scenes"`
-			MinKeys string  `json:"min_fps_keys"`
-			Seconds float64 `json:"seconds"`
+			MinFPS  float64          `json:"min_fps"`
+			MinKeys string           `json:"min_fps_keys"`
+			Seconds float64          `json:"seconds"`
+			Trace   []map[string]any `json:"trace"`
 		}
 		remarshal(res, &out)
+		rr.Inputs += out.Inputs
+		if out.MinFPS > 0 && (rr.MinFPS == 0 || out.MinFPS < rr.MinFPS) {
+			rr.MinFPS = out.MinFPS
+		}
 		errs := t.newErrors()
 		shot := 0
 		if len(out.Issues) > 0 || len(errs) > 0 || len(out.Deaths) > 0 {
 			shot = t.shot("mash")
 		}
 		for _, is := range out.Issues {
-			t.note(is.Kind, is.Text, is.Where, shot)
+			t.noteFull(store.Note{Source: t.src(), Kind: is.Kind, Text: is.Text, Where: is.Where, Shot: shot, Repro: repro(is.Trace)})
 		}
 		for _, e := range errs {
-			t.note("crash", "an error showed up while "+what+": "+clip(e, 300), "", shot)
+			t.noteFull(store.Note{Source: t.src(), Kind: "crash", Text: "an error showed up while " + what + ": " + clip(e, 300), Shot: shot, Repro: repro(out.Trace)})
 		}
-		if len(out.Deaths) > 0 && !t.firstDied {
-			t.firstDied = true
+		if len(out.Deaths) > 0 && rr.DiedAt < 0 {
 			d := out.Deaths[0]
-			at := elapsed + d.T
-			fast := t.m.cfg.DieFast
-			if fast <= 0 {
-				fast = 15 * time.Second
+			rr.DiedAt, rr.How = elapsed+d.T, d.How
+			if judgeDeath && rr.DiedAt < t.dieFast().Seconds() {
+				t.noteFull(store.Note{Source: t.src(), Kind: "too_hard", Text: fmt.Sprintf("random button mashing died after %.0f s (%s); a new player may die that fast too", rr.DiedAt, d.How), Shot: shot, Repro: repro(out.Trace)})
 			}
-			if at < fast.Seconds() {
-				t.note("too_hard", fmt.Sprintf("random button mashing died after %.0f s (%s); a new player may die that fast too", at, d.How), "", shot)
-			}
-			t.did("The player died %.0f s into %s (%s)", at, what, d.How)
+			t.did("The player died %.0f s into %s (%s)", rr.DiedAt, what, d.How)
 		}
-		for _, s := range out.Scenes {
-			t.did("The game went to %s %.0f s into %s", s.Scene, elapsed+s.T, what)
+		for _, sc := range out.Scenes {
+			t.did("The game went to %s %.0f s into %s", sc.Scene, elapsed+sc.T, what)
 		}
 		if low, usual, drop := t.fpsDrop(sN); drop {
 			keys := ""
@@ -687,6 +789,159 @@ func (t *tester) mash(seconds int, what string) error {
 		t.did("Mashed %d keys and clicks for %.0f s", out.Inputs, chunk)
 		elapsed += math.Max(out.Seconds, chunk)
 	}
+	return rr, nil
+}
+
+func (t *tester) dieFast() time.Duration {
+	if t.m.cfg.DieFast > 0 {
+		return t.m.cfg.DieFast
+	}
+	return 15 * time.Second
+}
+
+func pct(sorted []float64, p float64) float64 {
+	if len(sorted) == 0 {
+		return 0
+	}
+	i := int(math.Round(p * float64(len(sorted)-1)))
+	return sorted[i]
+}
+
+// rounds mashes several times with different seeds, restarting the game in
+// between, and sums up deaths and frame rate (playtest-lab: bots over many
+// seeds, then p10/p50/p90).
+func (t *tester) rounds() error {
+	n := t.req.Rounds
+	if n <= 1 {
+		_, err := t.mash(t.req.Seconds, "mashing buttons", t.req.Seed, true)
+		return err
+	}
+	var died, fps []float64
+	how := ""
+	for i := 0; i < n; i++ {
+		if i > 0 {
+			if err := t.launch(); err != nil {
+				return err
+			}
+		}
+		rr, err := t.mash(t.req.Seconds, fmt.Sprintf("mashing buttons (round %d of %d)", i+1, n), t.req.Seed+int64(i)*1000, false)
+		if err != nil {
+			return err
+		}
+		if rr.DiedAt >= 0 {
+			died = append(died, rr.DiedAt)
+			how = rr.How
+		}
+		if rr.MinFPS > 0 {
+			fps = append(fps, rr.MinFPS)
+		}
+	}
+	sort.Float64s(died)
+	sort.Float64s(fps)
+	met := map[string]any{"rounds": n, "died_in": len(died), "seconds_each": t.req.Seconds}
+	if len(died) > 0 {
+		met["died_p10_s"], met["died_median_s"], met["died_p90_s"] = round1(pct(died, .1)), round1(pct(died, .5)), round1(pct(died, .9))
+	}
+	if len(fps) > 0 {
+		met["min_fps_median"] = round1(pct(fps, .5))
+	}
+	t.m.mu.Lock()
+	t.p.Metrics = met
+	t.m.mu.Unlock()
+	fast := 0
+	for _, d := range died {
+		if d < t.dieFast().Seconds() {
+			fast++
+		}
+	}
+	if fast*2 >= n && fast > 0 {
+		t.note("too_hard", fmt.Sprintf("random button mashing died in %d of %d rounds, half of them within %.0f s (%s)", len(died), n, pct(died, .5), how), "", 0)
+	}
+	if len(died) == 0 {
+		t.did("%d rounds: never died", n)
+	} else {
+		t.did("%d rounds: died in %d, median after %.0f s", n, len(died), pct(died, .5))
+	}
+	return nil
+}
+
+// pickPreset turns "auto" into a preset that fits what the scan saw.
+func pickPreset(name string, s scanResult) string {
+	if name != "auto" {
+		return name
+	}
+	switch {
+	case s.Player.Path == "":
+		return "menus"
+	case s.Player.Dim == 3:
+		return "3d"
+	case s.Player.SideView:
+		return "platformer"
+	}
+	return "topdown"
+}
+
+// runScript runs one playtest script (a preset, the game's own test file,
+// or a pasted script) on a freshly started game.
+func (t *tester) runScript(label string, cfg map[string]any, src string, fresh bool) error {
+	if fresh && !t.req.KeepGame {
+		if err := t.launch(); err != nil {
+			return err
+		}
+	}
+	res, err := t.bot("user", cfg, src, 100*time.Second)
+	if err != nil {
+		if gameGone(err.Error()) {
+			return t.crashed("running "+label, err.Error())
+		}
+		t.note("other", label+" didn't run: "+clip(err.Error(), 300), "", 0)
+		t.did("✗ %s didn't run: %v", label, err)
+		return nil
+	}
+	if res["skipped"] == true {
+		return nil
+	}
+	n := t.notesFrom(res, 0)
+	for _, e := range t.newErrors() {
+		t.note("crash", label+" hit an error in the game: "+clip(e, 300), "", 0)
+	}
+	if n == 0 {
+		t.did("✓ %s: nothing wrong", label)
+	} else {
+		t.did("✗ %s: %d notes", label, n)
+	}
+	return nil
+}
+
+// scripts runs the preset, a pasted script, and the game's own tests
+// (bmo/playtest.gd, bmo/tests/*.gd, bmo/replays/*.gd).
+func (t *tester) scripts() error {
+	if p := t.req.Preset; p != "" && p != "none" {
+		name := pickPreset(p, t.scan)
+		if src, ok := presetSource(name); ok {
+			if err := t.runScript("the "+name+" preset test", nil, src, true); err != nil {
+				return err
+			}
+		}
+	}
+	if strings.TrimSpace(t.req.Script) != "" {
+		if err := t.runScript("the pasted playtest script", nil, t.req.Script, true); err != nil {
+			return err
+		}
+	}
+	tests := t.scan.Tests
+	if len(tests) > 20 {
+		t.did("Only the first 20 of the game's %d test files", len(tests))
+		tests = tests[:20]
+	}
+	for _, f := range tests {
+		if err := t.runScript(strings.TrimPrefix(f, "res://"), map[string]any{"file": f, "optional": true}, "", true); err != nil {
+			return err
+		}
+	}
+	if len(tests) == 0 && t.req.Level == "advanced" {
+		t.did("The game has no tests of its own (add bmo/tests/*.gd, see docs/playtest.md)")
+	}
 	return nil
 }
 
@@ -697,30 +952,6 @@ func (t *tester) notesFrom(res map[string]any, shot int) int {
 		t.noteFrom("script", n.Kind, n.Text, n.Where, shot, "")
 	}
 	return len(notes)
-}
-
-func (t *tester) userScript() error {
-	cfg := map[string]any{"file": "res://bmo/playtest.gd", "optional": true}
-	src := t.req.Script
-	res, err := t.bot("user", cfg, src, 100*time.Second)
-	if err != nil {
-		if gameGone(err.Error()) {
-			return t.crashed("running the playtest script", err.Error())
-		}
-		t.note("other", "the playtest script didn't run: "+clip(err.Error(), 300), "", 0)
-		t.did("✗ the playtest script didn't run: %v", err)
-		return nil
-	}
-	if res["skipped"] == true {
-		t.did("No playtest script (add bmo/playtest.gd to the game, or pass script)")
-		return nil
-	}
-	n := t.notesFrom(res, 0)
-	for _, e := range t.newErrors() {
-		t.note("crash", "the playtest script hit an error in the game: "+clip(e, 300), "", 0)
-	}
-	t.did("Ran the playtest script: %d notes", n)
-	return nil
 }
 
 // ---------- to-do lists ----------
@@ -893,7 +1124,7 @@ func (t *tester) runTodo(steps []todoStep) error {
 			}
 			continue
 		case st.Secs > 0:
-			if err := t.mash(st.Secs, fmt.Sprintf("step %d (%s)", st.N, st.Line)); err != nil {
+			if _, err := t.mash(st.Secs, fmt.Sprintf("step %d (%s)", st.N, st.Line), t.req.Seed+int64(st.N), true); err != nil {
 				return err
 			}
 		default:
@@ -923,4 +1154,71 @@ func (t *tester) runTodo(steps []todoStep) error {
 	t.shot("end")
 	t.did("Done: %d new notes", t.found())
 	return nil
+}
+
+// ReplayScript turns a note's recorded inputs into a playtest script the
+// game keeps in bmo/replays/ (godot-playtest's "freeze a verified session
+// into a test"). Every playtest plays it back and files the problem again
+// while it is still there.
+func ReplayScript(n store.Note) (string, error) {
+	if n.Repro == "" {
+		return "", fmt.Errorf("note %d has no recorded inputs to replay (only notes from button presses and mashing have them)", n.N)
+	}
+	var rp struct {
+		Trace []map[string]any `json:"trace"`
+	}
+	if err := json.Unmarshal([]byte(n.Repro), &rp); err != nil || len(rp.Trace) == 0 {
+		return "", fmt.Errorf("note %d's recorded inputs can't be read", n.N)
+	}
+	// Only known fields, each as a plain value, go into the script.
+	var lines []string
+	for _, e := range rp.Trace {
+		t, _ := e["t"].(float64)
+		switch {
+		case e["key"] != nil:
+			k, _ := e["key"].(string)
+			down, _ := e["down"].(bool)
+			lines = append(lines, fmt.Sprintf("\t{\"t\": %g, \"key\": %s, \"down\": %t},", t, gdStr(k), down))
+		case e["click"] != nil:
+			c, _ := e["click"].(string)
+			lines = append(lines, fmt.Sprintf("\t{\"t\": %g, \"click\": %s},", t, gdStr(c)))
+		case e["click_at"] != nil:
+			xy, _ := e["click_at"].([]any)
+			if len(xy) == 2 {
+				x, _ := xy[0].(float64)
+				y, _ := xy[1].(float64)
+				lines = append(lines, fmt.Sprintf("\t{\"t\": %g, \"click_at\": [%g, %g]},", t, x, y))
+			}
+		}
+	}
+	summary := strings.ReplaceAll(clip(n.Text, 200), "\n", " ")
+	return fmt.Sprintf(`extends RefCounted
+## B.M.O replay test for note %d on run %s (%s):
+##   %s
+## Save it in the game as res://bmo/replays/<name>.gd. Every B.M.O
+## playtest plays these inputs back from the start of the game and files a
+## note again if anything goes wrong. Delete the file once it's fixed for
+## good, or keep it to catch the bug coming back.
+
+const NOTE := %s
+const TRACE := [
+%s
+]
+
+
+func play(bot) -> void:
+	var r = await bot.replay(TRACE)
+	for i in r.issues:
+		bot.note(i.kind, "replay of \"" + NOTE + "\": " + i.text, i.where)
+`, n.N, n.RunID, n.Kind, summary, gdStr(summary), strings.Join(lines, "\n")), nil
+}
+
+// ReplayName is a file name for a note's replay test.
+func ReplayName(n store.Note) string {
+	words := regexp.MustCompile(`[^a-z0-9]+`).ReplaceAllString(strings.ToLower(n.Text), "_")
+	words = strings.Trim(words, "_")
+	if len(words) > 40 {
+		words = strings.TrimRight(words[:40], "_")
+	}
+	return fmt.Sprintf("%s_%s.gd", n.Kind, words)
 }

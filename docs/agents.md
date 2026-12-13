@@ -19,9 +19,10 @@ B.M.O's own tools:
 | `bmo_list_runs` | Recent runs with state, errors and frame rate |
 | `bmo_use_run` | Switch to another live run, e.g. one you started on the dashboard |
 | `bmo_run_report` | Errors and warnings from the logs, frame rate, CPU cores and memory used (average and peak against the limits), failed calls, screenshot links |
-| `bmo_playtest` | Run B.M.O's playtest bot: `level` basic (press every button, mash keys), todo (a to-do list), advanced (plus animation, looks, movement and health checks and the game's `bmo/playtest.gd`). See [playtest.md](playtest.md) |
+| `bmo_playtest` | Run B.M.O's playtest bot: `level` basic (press every button, mash keys), todo (a to-do list), advanced (plus a preset test, animation, looks, movement and health checks). Both run the game's `bmo/playtest.gd`, `bmo/tests/*.gd` and `bmo/replays/*.gd`. Takes `preset` (auto, menus, platformer, topdown, 3d, none) and `rounds` (1-5). See [playtest.md](playtest.md) |
+| `bmo_replay_test` | A note's recorded inputs as a replay test file for the game's `bmo/replays/` |
 | `bmo_note` | File playtester feedback: `kind` (crash, control, glitch, animation, numbers, too_hard, cramped, looks_bad, slow, other), `text`, `where`, `severity`; takes a screenshot |
-| `bmo_feedback` | Every note on the run, grouped by kind, and how the latest playtest went |
+| `bmo_feedback` | Every note on the run, grouped by kind, unverified and replayable marks, what's new since the last run, and how the latest playtest went |
 | `bmo_stop_run` | End the run and delete its container |
 
 Plus every Godot MCP Runtime tool, passed through to the run: `run_project`,
@@ -31,8 +32,17 @@ Plus every Godot MCP Runtime tool, passed through to the run: `run_project`,
 `projectPath` is filled in by the run, and each takes an optional `run_id`.
 The editor and project-switching tools are left out.
 
-The server also offers one MCP prompt, **playtest** (argument `goals`): the
-brief for an agent to play the game as a first-time player and file notes.
+The server also offers two MCP prompts:
+
+- **playtest** (argument `goals`): the brief for an agent to play the game
+  as a first-time player and file notes. An agent's notes stay unverified
+  until a person confirms them.
+- **write_playtest** (argument `what`): for the agent building the game. It
+  writes a `bmo/tests/<feature>.gd` test for what it just made, runs a
+  playtest, and fixes what B.M.O finds.
+
+`bmo_start_run` takes `"playtest": {"level": "advanced"}` to start a
+playtest as soon as the game is up.
 
 A typical test:
 

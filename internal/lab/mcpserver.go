@@ -186,6 +186,10 @@ func (s *MCPServer) handle(ctx context.Context, ss *session, q mcp.Request) (mcp
 			"name": "playtest", "title": "Playtest a game",
 			"description": "Play a Godot game in B.M.O like a first-time player and file playtester notes: cramped spots, looks bad, died too fast, glitches, broken buttons, animations and health math.",
 			"arguments":   []any{map[string]any{"name": "goals", "description": "What to try, one goal a line, e.g. \"get through the first room\\nopen the shop and buy something\"", "required": false}},
+		}, map[string]any{
+			"name": "write_playtest", "title": "Write playtests for B.M.O",
+			"description": "For the agent building a game: write bmo/tests/*.gd scripts that B.M.O runs on every playtest, with the bot API and the [bmo] events.",
+			"arguments":   []any{map[string]any{"name": "what", "description": "What the tests should check, e.g. \"the shop, the first boss, the pause menu\"", "required": false}},
 		}}})
 	case "prompts/get":
 		var p struct {
@@ -193,12 +197,18 @@ func (s *MCPServer) handle(ctx context.Context, ss *session, q mcp.Request) (mcp
 			Arguments map[string]string `json:"arguments"`
 		}
 		_ = json.Unmarshal(q.Params, &p)
-		if p.Name != "playtest" {
+		var text, desc string
+		switch p.Name {
+		case "playtest":
+			text, desc = PlaytestPrompt(clip(p.Arguments["goals"], 4000)), "Playtest a game"
+		case "write_playtest":
+			text, desc = WritePlaytestPrompt(clip(p.Arguments["what"], 4000)), "Write playtests for B.M.O"
+		default:
 			return rpcErr(q.ID, mcp.CodeInvalidParams, "no prompt named "+p.Name)
 		}
 		return result(q.ID, map[string]any{
-			"description": "Playtest a game",
-			"messages":    []any{map[string]any{"role": "user", "content": map[string]any{"type": "text", "text": PlaytestPrompt(clip(p.Arguments["goals"], 4000))}}},
+			"description": desc,
+			"messages":    []any{map[string]any{"role": "user", "content": map[string]any{"type": "text", "text": text}}},
 		})
 	}
 	return rpcErr(q.ID, mcp.CodeMethodNotFound, "method not found: "+q.Method)
@@ -299,8 +309,15 @@ func (s *MCPServer) call(ctx context.Context, ss *session, name string, rawArgs 
 		_ = json.Unmarshal(args["cpus"], &cpus)
 		_ = json.Unmarshal(args["memory_mb"], &mem)
 		_ = json.Unmarshal(args["fps_cap"], &fpsCap)
+		var pt *PlaytestRequest
+		if raw, ok := args["playtest"]; ok && string(raw) != "null" {
+			pt = &PlaytestRequest{}
+			if err := json.Unmarshal(raw, pt); err != nil {
+				return errResult("playtest must be an object like {\"level\": \"advanced\"}")
+			}
+		}
 		r, err := s.M.Start(StartRequest{Repo: getStr("repo"), Ref: getStr("ref"), Path: getStr("path"), Label: getStr("label"), GPU: getStr("gpu"), By: ss.client,
-			Profile: getStr("profile"), CPUs: cpus, MemoryMB: mem, FPSCap: fpsCap})
+			Profile: getStr("profile"), CPUs: cpus, MemoryMB: mem, FPSCap: fpsCap, Playtest: pt})
 		if err != nil {
 			return errResult("%v", err)
 		}
@@ -311,7 +328,9 @@ func (s *MCPServer) call(ctx context.Context, ss *session, name string, rawArgs 
 		}
 		v := s.view(r)
 		out := map[string]any{"run": v}
-		if r.Status == "running" {
+		if pt != nil {
+			out["next"] = "The playtest starts once the run is ready. Call bmo_feedback in a minute or two to read what it found."
+		} else if r.Status == "running" {
 			out["next"] = "Call run_project (profiling: true to measure frame rate), then take_screenshot."
 		} else {
 			out["next"] = "Still " + r.Phase + ". Call any runtime tool; it waits for the run to be ready."
@@ -389,6 +408,23 @@ func (s *MCPServer) call(ctx context.Context, ss *session, name string, rawArgs 
 			msg = "That note was already on the run; not filed twice."
 		}
 		return textResult(map[string]any{"note": kept, "message": msg, "dashboard": s.dashLink(id)})
+	case "bmo_replay_test":
+		id, err := s.runFor(ss, args)
+		if err != nil {
+			return errResult("%v", err)
+		}
+		var n int
+		_ = json.Unmarshal(args["note"], &n)
+		nt, ok := s.M.Note(id, n)
+		if !ok {
+			return errResult("run %s has no note %d; bmo_feedback lists them", id, n)
+		}
+		src, err := ReplayScript(nt)
+		if err != nil {
+			return errResult("%v", err)
+		}
+		return textResult(map[string]any{"file": "bmo/replays/" + ReplayName(nt), "script": src,
+			"next": "Commit this file to the game. Every playtest plays it back and files the problem again while it's still there."})
 	case "bmo_feedback":
 		id, err := s.runFor(ss, args)
 		if err != nil {
@@ -484,6 +520,12 @@ func (s *MCPServer) feedback(id string, afterPlaytest bool) json.RawMessage {
 	groups := map[string][]string{}
 	for _, n := range notes {
 		line := fmt.Sprintf("#%d [%s] %s", n.N, n.Severity, n.Text)
+		if !n.Verified {
+			line = fmt.Sprintf("#%d [%s, unverified] %s", n.N, n.Severity, n.Text)
+		}
+		if n.Repro != "" {
+			line += " (replayable: bmo_replay_test)"
+		}
 		if n.Where != "" {
 			line += " (at " + n.Where + ")"
 		}
@@ -500,6 +542,9 @@ func (s *MCPServer) feedback(id string, afterPlaytest bool) json.RawMessage {
 		}
 	}
 	out := map[string]any{"run_id": id, "notes": len(notes), "by_kind": byKind, "dashboard": s.dashLink(id)}
+	if c, ok := s.M.Compare(id); ok {
+		out["since_last_run"] = map[string]any{"previous_run": c.Previous, "new_notes": c.New, "gone": c.Gone}
+	}
 	if p, ok := s.M.PlaytestOf(id); ok {
 		out["playtest"] = p
 		if afterPlaytest {

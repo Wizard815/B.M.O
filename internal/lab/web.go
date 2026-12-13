@@ -224,7 +224,10 @@ func (w *Web) Handler() http.Handler {
 		if notes == nil {
 			notes = []store.Note{}
 		}
-		out := map[string]any{"notes": notes, "kinds": NoteKinds, "severities": Severities, "levels": PlaytestLevels, "todo_help": todoHelp}
+		out := map[string]any{"notes": notes, "kinds": NoteKinds, "severities": Severities, "levels": PlaytestLevels, "presets": Presets, "todo_help": todoHelp}
+		if c, ok := w.M.Compare(id); ok {
+			out["compare"] = c
+		}
 		if p, ok := w.M.PlaytestOf(id); ok {
 			out["playtest"] = p
 		}
@@ -249,6 +252,35 @@ func (w *Web) Handler() http.Handler {
 			return
 		}
 		writeJSON(rw, kept)
+	}))
+	mux.HandleFunc("GET /api/runs/{id}/notes/{n}/replay.gd", w.need("read", func(rw http.ResponseWriter, r *http.Request) {
+		n, _ := strconv.Atoi(r.PathValue("n"))
+		nt, ok := w.M.Note(r.PathValue("id"), n)
+		if !ok {
+			http.NotFound(rw, r)
+			return
+		}
+		src, err := ReplayScript(nt)
+		if err != nil {
+			http.Error(rw, err.Error(), 400)
+			return
+		}
+		rw.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		rw.Header().Set("Content-Disposition", `attachment; filename="`+ReplayName(nt)+`"`)
+		_, _ = rw.Write([]byte(src))
+	}))
+	mux.HandleFunc("POST /api/runs/{id}/notes/{n}/verify", w.need("full", func(rw http.ResponseWriter, r *http.Request) {
+		n, _ := strconv.Atoi(r.PathValue("n"))
+		ok, err := w.M.db.VerifyNote(r.PathValue("id"), n)
+		if err != nil {
+			http.Error(rw, err.Error(), 500)
+			return
+		}
+		if !ok {
+			http.NotFound(rw, r)
+			return
+		}
+		rw.WriteHeader(http.StatusNoContent)
 	}))
 	mux.HandleFunc("DELETE /api/runs/{id}/notes/{n}", w.need("full", func(rw http.ResponseWriter, r *http.Request) {
 		n, err := strconv.Atoi(r.PathValue("n"))

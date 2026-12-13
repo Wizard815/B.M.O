@@ -47,6 +47,7 @@ func fakeBot(raw json.RawMessage) mcp.CallResult {
 			"player": map[string]any{"path": "/root/Main/Player", "name": "Player", "dim": 2},
 			"health": []any{map[string]any{"path": "/root/Main", "name": "Main", "prop": "health", "value": 100, "max": 100}},
 			"issues": []any{},
+			"tests":  []any{"res://bmo/tests/shop.gd"},
 		}
 		if cfg["deep"] == true {
 			scan["issues"] = []any{map[string]any{"kind": "animation", "text": "animation \"wave\" (Hands/AnimationPlayer) moves Finger, which doesn't exist", "where": "/root/Main/Hands/AnimationPlayer"}}
@@ -68,13 +69,20 @@ func fakeBot(raw json.RawMessage) mcp.CallResult {
 			"left": map[string]any{"dist": 30}, "right": map[string]any{"dist": 190}, "up": map[string]any{"dist": 190}, "down": map[string]any{"dist": 190}}}
 	case "mash":
 		out = map[string]any{"inputs": 12, "seconds": cfg["seconds"], "deaths": []any{map[string]any{"t": 2, "how": "health reached 0"}},
-			"issues": []any{map[string]any{"kind": "glitch", "text": "the player went far off the map (y = 30000) while pressing Down", "where": "/root/Main/Player"}}}
+			"issues": []any{map[string]any{"kind": "glitch", "text": "the player went far off the map (y = 30000) while pressing Down", "where": "/root/Main/Player",
+				"trace": []any{map[string]any{"t": 1.5, "key": "Down", "down": true}, map[string]any{"t": 1.9, "click_at": []any{10, 20}}, map[string]any{"t": 2.5, "key": "Down", "down": false}}}}}
 	case "user":
 		notes := []any{}
 		if strings.Contains(src, "Nope") {
 			notes = append(notes, map[string]any{"kind": "control", "text": "step 2 (click Nope): there is no button called \"Nope\" on screen"})
 		}
-		if cfg["optional"] == true && src == "" {
+		if cfg["file"] == "res://bmo/tests/shop.gd" {
+			notes = append(notes, map[string]any{"kind": "numbers", "text": "the shop took 60 gold for a 50 gold sword"})
+		}
+		if strings.Contains(src, "Preset: top-down") {
+			notes = append(notes, map[string]any{"kind": "glitch", "text": "walking a square ended 300 px from the start"})
+		}
+		if cfg["optional"] == true && src == "" && cfg["file"] != "res://bmo/tests/shop.gd" {
 			out = map[string]any{"skipped": true, "notes": notes}
 		} else {
 			out = map[string]any{"done": true, "notes": notes}
@@ -402,5 +410,202 @@ func TestLab_NotesAPIAndMCP(t *testing.T) {
 	}
 	if rec := do("DELETE", "/api/runs/"+id+"/notes/1", "secret-token", ""); rec.Code != 404 {
 		t.Fatalf("delete twice: %d", rec.Code)
+	}
+}
+
+func TestLab_PlaytestNotesCarryReplayTests(t *testing.T) {
+	m, _, h := setup(t, Config{ReadToken: "read-token"})
+	id := startRun(t, m)
+	waitPlaytest(t, m, id, PlaytestRequest{Level: "basic", Seconds: 3})
+	k := noteKinds(t, m, id)
+	g := k["glitch"][0]
+	if !strings.Contains(g.Repro, `"key":"Down"`) || !strings.Contains(g.Repro, `"t":0`) {
+		t.Fatalf("mash notes should keep the inputs from the first one: %s", g.Repro)
+	}
+	src, err := ReplayScript(g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"func play(bot) -> void:", `{"t": 0, "key": "Down", "down": true},`, `{"t": 0.4, "click_at": [10, 20]},`, "await bot.replay(TRACE)"} {
+		if !strings.Contains(src, want) {
+			t.Fatalf("replay script lacks %q:\n%s", want, src)
+		}
+	}
+	var shop store.Note
+	for _, n := range k["control"] {
+		if strings.Contains(n.Text, "Shop") {
+			shop = n
+		}
+	}
+	if !strings.Contains(shop.Repro, `"click":"/root/Main/UI/Shop"`) {
+		t.Fatalf("button notes replay the click: %+v", shop)
+	}
+	req := httptest.NewRequest("GET", "/api/runs/"+id+"/notes/"+itoa(g.N)+"/replay.gd", nil)
+	req.Header.Set("Authorization", "Bearer read-token")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 200 || !strings.Contains(rec.Header().Get("Content-Disposition"), "glitch_the_player_went_far_off_the_map") || !strings.Contains(rec.Body.String(), "bot.replay") {
+		t.Fatalf("replay download: %d %s %s", rec.Code, rec.Header().Get("Content-Disposition"), rec.Body.String())
+	}
+	if _, err := ReplayScript(store.Note{N: 9, Text: "x"}); err == nil {
+		t.Fatal("a note without inputs has no replay")
+	}
+}
+
+func itoa(n int) string { b, _ := json.Marshal(n); return string(b) }
+
+func TestLab_ReplayScriptKeepsInputsAsData(t *testing.T) {
+	n := store.Note{N: 1, RunID: "r", Kind: "glitch", Text: "fell\n\")\nOS.shell_open(\"x\")",
+		Repro: `{"trace":[{"t":0,"key":"A\"); OS.execute(\"rm\", []); #","down":true},{"t":1,"code":"OS.kill(1)"},{"t":2,"click":"Start"}]}`}
+	src, err := ReplayScript(n)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(src, "OS.kill") {
+		t.Fatal("unknown trace fields must be dropped")
+	}
+	if !strings.Contains(src, `"key": "A\"); OS.execute(\"rm\", []); #"`) {
+		t.Fatalf("key not kept as one quoted string:\n%s", src)
+	}
+	for _, ln := range strings.Split(src, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(ln), "OS.") {
+			t.Fatalf("note text escaped into code: %q", ln)
+		}
+	}
+}
+
+func TestLab_PlaytestRoundsSumUpDeaths(t *testing.T) {
+	m, _, _ := setup(t, Config{})
+	id := startRun(t, m)
+	p := waitPlaytest(t, m, id, PlaytestRequest{Level: "basic", Seconds: 3, Rounds: 3})
+	if p.Metrics["rounds"] != 3 || p.Metrics["died_in"] != 3 || p.Metrics["died_median_s"] != 2.0 {
+		t.Fatalf("metrics: %+v", p.Metrics)
+	}
+	k := noteKinds(t, m, id)
+	if len(k["too_hard"]) != 1 || !strings.Contains(k["too_hard"][0].Text, "died in 3 of 3 rounds") {
+		t.Fatalf("one note across rounds: %+v", k["too_hard"])
+	}
+	if _, err := m.StartPlaytest(id, PlaytestRequest{Rounds: 9}, "t"); err == nil {
+		t.Fatal("9 rounds accepted")
+	}
+}
+
+func TestLab_PlaytestRunsPresetAndTheGamesOwnTests(t *testing.T) {
+	m, _, _ := setup(t, Config{})
+	id := startRun(t, m)
+	p := waitPlaytest(t, m, id, PlaytestRequest{Level: "advanced", Seconds: 3})
+	joined := strings.Join(p.Did, "\n")
+	if !strings.Contains(joined, "the topdown preset test: 1 notes") || !strings.Contains(joined, "bmo/tests/shop.gd: 1 notes") {
+		t.Fatalf("did: %s", joined)
+	}
+	k := noteKinds(t, m, id)
+	if len(k["numbers"]) != 1 || k["numbers"][0].Source != "script" || !k["numbers"][0].Verified {
+		t.Fatalf("game test notes: %+v", k["numbers"])
+	}
+	if pickPreset("auto", scanResult{}) != "menus" {
+		t.Fatal("no player: menus")
+	}
+	var s scanResult
+	s.Player.Path, s.Player.Dim = "/root/P", 3
+	if pickPreset("auto", s) != "3d" {
+		t.Fatal("3D player: 3d")
+	}
+	s.Player.Dim, s.Player.SideView = 2, true
+	if pickPreset("auto", s) != "platformer" || pickPreset("menus", s) != "menus" {
+		t.Fatal("side view: platformer")
+	}
+	for _, name := range Presets[1:] {
+		if src, ok := presetSource(name); !ok || !strings.Contains(src, "func play(bot) -> void:") {
+			t.Errorf("preset %s missing", name)
+		}
+	}
+	if _, err := m.StartPlaytest(id, PlaytestRequest{Preset: "racing"}, "t"); err == nil {
+		t.Fatal("unknown preset accepted")
+	}
+}
+
+func TestLab_PlaytestOnStart(t *testing.T) {
+	m, _, _ := setup(t, Config{})
+	if _, err := m.Start(StartRequest{Playtest: &PlaytestRequest{Level: "nope"}}); err == nil {
+		t.Fatal("a bad playtest should refuse the start")
+	}
+	r, err := m.Start(StartRequest{Label: "auto", By: "hermes", Playtest: &PlaytestRequest{Level: "basic", Seconds: 3}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(20 * time.Second)
+	for time.Now().Before(deadline) {
+		if p, ok := m.PlaytestOf(r.ID); ok && p.State == "done" {
+			if p.By != "hermes (on start)" {
+				t.Fatalf("by: %s", p.By)
+			}
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatal("no playtest after start")
+}
+
+func TestLab_AgentNotesWaitToBeSeenAgainAndRunsCompare(t *testing.T) {
+	m, _, h := setup(t, Config{MaxRuns: 3})
+	first := startRun(t, m)
+	waitPlaytest(t, m, first, PlaytestRequest{Level: "basic", Seconds: 3})
+	_, _, _ = m.AddNote(store.Note{RunID: first, Source: "bot", Kind: "slow", Text: "fell to 12 FPS by the lake"})
+	_, _ = m.Stop(first, "done")
+	time.Sleep(10 * time.Millisecond)
+
+	id := startRun(t, m)
+	waitPlaytest(t, m, id, PlaytestRequest{Level: "basic", Seconds: 3})
+	agent, _, _ := m.AddNote(store.Note{RunID: id, By: "hermes", Source: "agent", Kind: "looks_bad", Text: "the sky is purple"})
+	_, _, _ = m.AddNote(store.Note{RunID: id, Source: "bot", Kind: "slow", Text: "fell to 14 FPS by the lake"})
+	if agent.Verified {
+		t.Fatal("an agent's note starts unverified")
+	}
+	c, ok := m.Compare(id)
+	if !ok || c.Previous != first || len(c.New) != 1 || c.New[0] != agent.N || len(c.Gone) != 0 {
+		t.Fatalf("compare (numbers ignored, only the agent note is new): %+v", c)
+	}
+	req := httptest.NewRequest("POST", "/api/runs/"+id+"/notes/"+itoa(agent.N)+"/verify", nil)
+	req.Header.Set("Authorization", "Bearer secret-token")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 204 {
+		t.Fatalf("verify: %d", rec.Code)
+	}
+	if n, _ := m.Note(id, agent.N); !n.Verified {
+		t.Fatal("still unverified")
+	}
+}
+
+func TestLab_GameEventsShopDoorsItemsAndGoals(t *testing.T) {
+	m, _, _ := setup(t, Config{})
+	id := startRun(t, m)
+	l := &live{}
+	t0 := time.Now().Add(-time.Minute)
+	line := func(dt time.Duration, text string) store.LogLine { return store.LogLine{At: t0.Add(dt), Text: text} }
+	m.gameLines(id, l, []store.LogLine{
+		line(0, `[bmo] {"bmo":"buy","item":"sword","cost":50,"before":20,"after":0}`),
+		line(0, `[bmo] {"bmo":"buy","item":"shield","cost":30,"before":100,"after":60}`),
+		line(0, `[bmo] {"bmo":"buy","item":"potion","cost":10,"before":100,"after":90}`),
+		line(0, `[bmo] {"bmo":"use","item":"potion","changed":false}`),
+		line(0, `[bmo] {"bmo":"open","what":"the vault door","needs":"the red key","has":false}`),
+		line(0, `[bmo] {"bmo":"open","what":"the gate","needs":"a key","has":true}`),
+		line(0, `[bmo] {"bmo":"goal"}`),
+	})
+	m.goalCheck(id, l, time.Now())
+	notes, _ := m.db.Notes(id)
+	var texts []string
+	for _, n := range notes {
+		texts = append(texts, n.Text)
+	}
+	want := []string{"bought sword for 50 with only 20", "buying shield: 100 - 30 should leave 70, the game says 60", "used potion and nothing changed (wasted)",
+		"opened the vault door without the red key", "reached the goal but the game didn't finish the level (no win within 5 s)"}
+	if strings.Join(texts, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("got\n%s", strings.Join(texts, "\n"))
+	}
+	m.gameLines(id, l, []store.LogLine{line(0, `[bmo] {"bmo":"goal"}`), line(time.Second, `[bmo] {"bmo":"win"}`)})
+	m.goalCheck(id, l, time.Now())
+	if n, _ := m.db.Notes(id); len(n) != len(want) {
+		t.Fatal("a goal followed by a win is fine")
 	}
 }

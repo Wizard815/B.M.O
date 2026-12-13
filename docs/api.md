@@ -11,12 +11,14 @@ routes; changing anything needs `BMO_TOKEN`.
 | `GET /api/runs/{id}/samples?after=0` | Probe rows: t, launch, fps, process_ms, physics_ms, draw_calls, objects, nodes, mem_mb, vram_mb |
 | `GET /api/runs/{id}/usage?after=0` | CPU and memory readings every 2 s: at (unix ms), cores, mem_mb |
 | `GET /api/runs/{id}/shots/{n}` | Screenshot PNG |
-| `POST /api/runs` | Start a run: `{"repo","ref","path","label","gpu","profile","cpus","memory_mb","fps_cap"}` |
+| `POST /api/runs` | Start a run: `{"repo","ref","path","label","gpu","profile","cpus","memory_mb","fps_cap","playtest"}`; `playtest` takes the same fields as below and starts once the game is up |
 | `POST /api/runs/{id}/stop` | End a run |
-| `GET /api/runs/{id}/notes` | Playtester feedback (kind, severity, text, where, by, source, shot) plus the kinds and the latest playtest |
+| `GET /api/runs/{id}/notes` | Playtester feedback (kind, severity, text, where, by, source, shot, step, repro, verified) plus the kinds, presets, the latest playtest and `compare` (previous run, new and gone notes) |
 | `POST /api/runs/{id}/notes` | Add a note: `{"kind","text","where","severity","screenshot":true}` |
+| `GET /api/runs/{id}/notes/{n}/replay.gd` | The note's inputs as a replay test (read token works) |
+| `POST /api/runs/{id}/notes/{n}/verify` | Mark an agent's note as seen by a person |
 | `DELETE /api/runs/{id}/notes/{n}` | Remove a note |
-| `POST /api/runs/{id}/playtest` | Start a playtest: `{"level":"basic|todo|advanced","seconds","todo","script","player","scene","keep_game"}` ([playtest.md](playtest.md)) |
+| `POST /api/runs/{id}/playtest` | Start a playtest: `{"level":"basic|todo|advanced","seconds","rounds","preset","todo","script","player","scene","keep_game","seed"}` ([playtest.md](playtest.md)) |
 | `GET /api/info` | Runner image, limits, live runs, MCP address, and `budget`: cores and memory held by live runs out of the totals, server load per core, busy limit, default FPS cap |
 | `POST /mcp` | The MCP endpoint (see [agents.md](agents.md)) |
 

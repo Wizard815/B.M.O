@@ -26,6 +26,79 @@ People, agents, B.M.O's bot and the game itself all add to it.
 Severity is minor, major or blocker. The same note on the same run is filed
 once, so running a playtest again doesn't fill the list with copies.
 
+Notes from B.M.O's bot, a test script or the game are checked: B.M.O saw the
+problem happen. Notes from an agent are marked **unverified** until a person
+presses **I saw it too** (`POST .../notes/{n}/verify`), because a model can
+guess wrong.
+
+Each run is compared with the last run of the same repo and folder: notes
+marked **new** weren't there before, and the line under the list says which
+of the bot's old notes are **gone** (fixed, or at least not seen this time).
+
+## The simple way
+
+1. Start a run with **Playtest right away** set (Advanced is the default).
+   Over MCP: `bmo_start_run` with `"playtest": {"level": "advanced"}`.
+2. Read the Feedback list when it's done. That's it.
+
+The advanced level also runs a **preset test** that fits the game, and every
+test the game ships in `bmo/tests/`. Nothing in the game has to change for
+the first two; the game's own tests are there when you want more.
+
+## Preset tests
+
+Ready-made tests for common kinds of game. `preset: auto` (the default)
+picks one from what the scan sees: no player means `menus`, a 3D player
+means `3d`, a player whose script reads like a side view (gravity, jump,
+`is_on_floor`) means `platformer`, anything else `topdown`.
+
+| Preset | Checks |
+| --- | --- |
+| `menus` | Opens each screen from the buttons and checks there's a way back (a Back button or Escape) |
+| `platformer` | Jump lifts the player and lands again, running right makes progress |
+| `topdown` | Walks a square and ends near the start, tries the action buttons |
+| `3d` | Walks forward, mouse look turns the camera, jump, not falling forever |
+| `none` | No preset test |
+
+The presets live in `internal/lab/presets/`; they're ordinary playtest
+scripts, so they're also good examples to copy.
+
+## The game's own tests
+
+Put test scripts in the game and every playtest (basic and advanced) runs
+them, each on a fresh start of the game:
+
+- `res://bmo/playtest.gd`: one main script
+- `res://bmo/tests/*.gd`: as many as you like (up to 20)
+- `res://bmo/replays/*.gd`: replay tests (below)
+
+They're written like the scripts under [Playtest scripts](#playtest-scripts).
+The demo game has `bmo/tests/hits.gd`, which checks that each hit takes 10
+health and catches the demo's health bug.
+
+**Let the agent that builds the game write them.** The MCP prompt
+**write_playtest** (argument `what`, the feature it just made) asks the agent
+to write a `bmo/tests/<feature>.gd` for it, run a playtest, and fix what
+B.M.O finds. So every new feature comes with a test, and later playtests
+catch it breaking again.
+
+## Replay tests
+
+Notes from pressing buttons and from mashing carry the inputs that led to
+them. **Replay test** on a note (or `bmo_replay_test`, or `GET
+.../notes/{n}/replay.gd`) gives a GDScript file that plays those inputs back
+from the start of the game. Save it as `res://bmo/replays/<name>.gd` and
+every playtest plays it and files the problem again while it's still there.
+Keep it after the fix to catch the bug coming back.
+
+## Rounds
+
+`rounds` (1 to 5) mashes that many times, each on a fresh start with a new
+random seed, and sums it up: in how many rounds the player died, after how
+long (10th percentile, median, 90th), and the median lowest frame rate. When
+at least half the rounds die sooner than `BMO_DIE_FAST`, one `too_hard` note
+says so. Rounds times seconds can't go over 300.
+
 ## Four levels
 
 On the run page, under **Playtest**, or with `bmo_playtest` over MCP.
@@ -43,7 +116,15 @@ Levels 1 to 3 restart the game first (`keep_game: true` skips that).
   input actions and random clicks for `seconds` (default 20). It watches for
   errors, the game closing, the player falling out of the world or getting a
   broken position, health going below zero or over its max, the player dying
-  soon (sooner than `BMO_DIE_FAST`), and frame-rate drops.
+  soon (sooner than `BMO_DIE_FAST`), and frame-rate drops. Also:
+  - **teleports**: the player jumping more than 400 px (2D) or 8 m (3D)
+    between two looks;
+  - **going through walls**: a ray between two spots of the player hits a
+    solid body (one-way platforms are skipped);
+  - **resources**: `ammo`, `coins`, `gold`, `money`, `mana`, `stamina`,
+    `lives`, `keys`, `gems`, `score`, `energy` going below zero or over
+    their `max_*`;
+  - **soft locks**: keys held and the screen not changing at all for 8 s.
 - If the game closes, B.M.O notes it with the last error lines and starts it
   again, up to twice.
 
@@ -82,7 +163,7 @@ number. Plain-English goals ("beat the first boss") are for an agent
 
 ### 3. Advanced checks (`advanced`)
 
-Level 1, plus:
+Level 1, plus a preset test (see [Preset tests](#preset-tests)), plus:
 
 - **Animations**: every AnimationPlayer track that moves a node, bone, blend
   shape or property that isn't there (this is what "the hands are broken"
@@ -99,8 +180,8 @@ Level 1, plus:
   problem. Up and down in a side view are skipped unless both move.
 - **Health**: nodes with `health`, `hp`, `life` or `hit_points` (and
   `max_health`, `max_hp`, ...) are watched while mashing.
-- **Your own playtest script**: `res://bmo/playtest.gd` in the game, or the
-  script you paste. See below.
+- **Your own playtest scripts**: the game's `bmo/` tests (as in level 1), or
+  the script you paste. See below.
 
 B.M.O finds the player in the `player` group, else the first
 CharacterBody2D/3D, else a node called Player. Pass `player` when it's
@@ -134,6 +215,11 @@ _tell({"bmo": "damage", "who": "player", "before": before, "amount": dmg, "after
 | `health` | `value`, optional `max` | `numbers` below zero or over max |
 | `spawn` | `who` | remembers the time |
 | `death` | `who`, optional `by` | `too_hard` when it's sooner than `BMO_DIE_FAST` (15 s) after the last spawn |
+| `buy` | `item`, `cost`, `before`, optional `after` | `numbers` when it cost more than the player had, or `after` isn't `before - cost` |
+| `use` | `item`, `changed` | `glitch` when `changed` is false (the item was used up for nothing) |
+| `open` | `what`, `needs`, `has` | `glitch` when it opened without what it needs (a door without its key) |
+| `goal` | `text` | remembers it; `win` within 5 s clears it, else nothing |
+| `win` | | the goal was reached |
 | `note` | `kind`, `text`, optional `severity`, `where` | the game's own note, e.g. a "fell through the floor" check |
 
 `who` defaults to `player`. The demo game does this, with a health bug on
@@ -164,6 +250,12 @@ func play(bot) -> void:
 `expect(ok, kind, text)`, `note(kind, text, where)` and `tree` (the
 SceneTree). A script has about 100 seconds.
 
+## In CI
+
+`scripts/ci-smoke.sh` with `BMO_PLAYTEST=basic` or `advanced` playtests the
+game too. It fails on any blocker note, and on major notes that are new since
+the last run of the same repo.
+
 ## What goes wrong
 
 - **"the game didn't start"**: the main scene or `scene` doesn't load. The
@@ -178,6 +270,18 @@ SceneTree). A script has about 100 seconds.
   lane when it matters.
 - **Random mashing is not a fair player**: "died after 3 s" from mashing is
   a hint, not a verdict. The note says so.
+- **"replay of ...: nothing went wrong"**: the bug is fixed, or the game
+  is random enough that the same inputs go another way. Delete the replay.
 - The bot's in-game half is `internal/lab/playtest_bot.gd`. After changing
   it, try it on real Godot: start a demo run and run each level (the Go
   tests use a fake runner and can't catch GDScript mistakes).
+
+## Credits
+
+Ideas taken from MIT-licensed playtest projects (ideas only, no code copied):
+
+- **playtest-agent**: the soft-lock, teleport, clip-through and resource
+  checks, keeping the inputs with each finding, and "a goal with no win".
+- **godot-playtest**: turning a seen bug into a replay test.
+- **playtest-lab**: many rounds summed up with percentiles, and notes from
+  models staying unverified until checked.

@@ -168,6 +168,9 @@ type StartRequest struct {
 	CPUs     float64 `json:"cpus"`
 	MemoryMB int64   `json:"memory_mb"`
 	FPSCap   int     `json:"fps_cap"`
+
+	// Playtest to run as soon as the run is ready, e.g. {"level":"advanced"}.
+	Playtest *PlaytestRequest `json:"playtest,omitempty"`
 }
 
 // Manager owns the runs.
@@ -195,6 +198,8 @@ type live struct {
 	perfNxt int64
 
 	spawned map[string]time.Time // when each character last spawned (game events), under Manager.mu
+	goalAt  time.Time            // when the game last reported reaching a goal without a win, under Manager.mu
+	onReady *PlaytestRequest     // playtest to start once the run is ready
 }
 
 // NewManager makes a manager. Runs go to Workshop when cfg.WorkshopURL is
@@ -286,6 +291,11 @@ func (m *Manager) Start(req StartRequest) (store.Run, error) {
 	if err != nil {
 		return store.Run{}, err
 	}
+	if req.Playtest != nil {
+		if _, err := checkPlaytest(req.Playtest); err != nil {
+			return store.Run{}, err
+		}
+	}
 	fps := req.FPSCap
 	if fps < -1 || fps > 1000 {
 		return store.Run{}, fmt.Errorf("fps_cap must be from 1 to 1000, 0 for the lab's default, or -1 for no cap")
@@ -325,7 +335,7 @@ func (m *Manager) Start(req StartRequest) (store.Run, error) {
 	if r.Label == "" {
 		r.Label = labelFor(req)
 	}
-	l := &live{cancel: cancel, cpus: cpus, memMB: memMB}
+	l := &live{cancel: cancel, cpus: cpus, memMB: memMB, onReady: req.Playtest}
 	m.active[r.ID] = l
 	m.mu.Unlock()
 	if err := m.db.PutRun(r); err != nil {
@@ -465,6 +475,11 @@ func (m *Manager) launch(ctx context.Context, r store.Run, l *live) {
 			case "ready":
 				m.update(r.ID, func(x *store.Run) { x.Status, x.Phase = "running", "ready" })
 				m.refreshTools(ctx, r.RunnerURL)
+				if l.onReady != nil {
+					if _, err := m.StartPlaytest(r.ID, *l.onReady, r.By+" (on start)"); err != nil {
+						log.Printf("run %s: playtest on start: %v", r.ID, err)
+					}
+				}
 				return
 			case "failed":
 				fail(errors.New(h.Error))
@@ -697,6 +712,7 @@ func (m *Manager) pull(ctx context.Context, r store.Run, l *live) {
 			l.logNext = lg.Next
 			m.gameLines(r.ID, l, lines)
 		}
+		m.goalCheck(r.ID, l, time.Now())
 	}
 	var pf struct {
 		Samples []store.Sample `json:"samples"`

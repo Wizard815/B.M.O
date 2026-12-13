@@ -3,7 +3,11 @@ extends RefCounted
 ## CONFIG (JSON) and SOURCE (a playtest script) before sending it.
 ## Jobs: scan (what's on screen, plus deep checks), click (press one button
 ## like a player would), move (can the player move each way), mash (random
-## buttons for a while, watching the player), user (run a playtest script).
+## buttons for a while, watching the player), replay (play back a recorded
+## trace, watching the same way), user (run a playtest script).
+## The checks while mashing borrow ideas from MIT-licensed projects:
+## playtest-agent (soft lock, teleport, clip-through, resources never
+## negative) and godot-playtest (replaying a verified session as a test).
 
 const JOB := __JOB__
 const CONFIG_JSON := __CONFIG__
@@ -25,6 +29,8 @@ func execute(scene_tree: SceneTree) -> Variant:
 			out = await bot.move_test()
 		"mash":
 			out = await bot.mash(float(cfg.get("seconds", 10)))
+		"replay":
+			out = await bot.replay(cfg.get("trace", []))
 		"user":
 			out = await bot.run_user(SOURCE)
 		_:
@@ -331,11 +337,40 @@ class Bot extends RefCounted:
 				return {"path": str(n.get_path()), "name": _short(n), "prop": prop, "value": v, "max": mx}
 		return {}
 
+	## The game's own tests: bmo/playtest.gd, bmo/tests/*.gd, bmo/replays/*.gd.
+	func _test_files() -> Array:
+		var out: Array = []
+		if ResourceLoader.exists("res://bmo/playtest.gd"):
+			out.append("res://bmo/playtest.gd")
+		for dir in ["res://bmo/tests", "res://bmo/replays"]:
+			var d := DirAccess.open(dir)
+			if d == null:
+				continue
+			var names: Array = []
+			for f in d.get_files():
+				if f.ends_with(".gd"):
+					names.append(f)
+			names.sort()
+			for f in names:
+				out.append(dir + "/" + f)
+		return out
+
+	## Other numbers that should never go below zero.
+	func _resources(n: Node) -> Array:
+		var out: Array = []
+		if n.get_script() == null:
+			return out
+		for prop in ["ammo", "coins", "gold", "money", "mana", "stamina", "lives", "keys", "gems", "score", "energy"]:
+			var v = n.get(prop)
+			if typeof(v) == TYPE_INT or typeof(v) == TYPE_FLOAT:
+				out.append({"path": str(n.get_path()), "name": _short(n), "prop": prop, "value": v, "max": null})
+		return out
+
 	# ---------- jobs ----------
 
 	func scan() -> Dictionary:
 		var vp := tree.root.get_visible_rect().size
-		var out := {"viewport": {"w": vp.x, "h": vp.y}, "scene": "", "buttons": [], "actions": [], "player": {}, "health": [], "issues": []}
+		var out := {"viewport": {"w": vp.x, "h": vp.y}, "scene": "", "buttons": [], "actions": [], "player": {}, "health": [], "resources": [], "issues": []}
 		if tree.current_scene:
 			out.scene = tree.current_scene.scene_file_path
 		for a in InputMap.get_actions():
@@ -344,7 +379,12 @@ class Bot extends RefCounted:
 				out.actions.append(s)
 		var p := player()
 		if p:
-			out.player = {"path": str(p.get_path()), "name": _short(p), "dim": 3 if p is Node3D else 2, "pos": _vec(_pos(p))}
+			out.player = {"path": str(p.get_path()), "name": _short(p), "dim": 3 if p is Node3D else 2, "pos": _vec(_pos(p)), "side_view": false}
+			var sc: Script = p.get_script()
+			if sc and sc is GDScript:
+				var code: String = sc.source_code
+				out.player.side_view = code.contains("gravity") or code.contains("is_on_floor") or code.contains("jump")
+		out.tests = _test_files()
 		var deep: bool = cfg.get("deep", false)
 		var playing: Array = []
 		var buttons: Array = []
@@ -355,6 +395,7 @@ class Bot extends RefCounted:
 			var h := _health(n)
 			if not h.is_empty():
 				out.health.append(h)
+			out.resources.append_array(_resources(n))
 			if deep:
 				_deep(n, out.issues, vp)
 				if n is AnimationPlayer and n.is_playing() and n.get_playing_speed() != 0.0:
@@ -577,91 +618,211 @@ class Bot extends RefCounted:
 	func mash(seconds: float) -> Dictionary:
 		var pool: Array = cfg.get("keys", ["Left", "Right", "Up", "Down", "W", "A", "S", "D", "Space", "Enter", "Shift", "E", "Q", "F", "R", "J", "K", "1", "2"])
 		pool = pool + cfg.get("actions", [])
-		var p := player()
-		var p_path := str(p.get_path()) if p else ""
-		var health: Array = cfg.get("health", [])
 		var vp := tree.root.get_visible_rect().size
 		var clicks: bool = cfg.get("clicks", true)
-		var start_scene := tree.current_scene.scene_file_path if tree.current_scene else ""
-		var out := {"inputs": 0, "issues": [], "deaths": [], "scenes": [], "min_fps": 0.0, "min_fps_keys": "", "fell": false}
-		var said := {}
+		var w := _watcher()
 		var held: Array = []
 		var end := Time.get_ticks_msec() + int(seconds * 1000)
-		var dead := false
-		var min_fps := 100000.0
-		var scene := start_scene
 		while Time.get_ticks_msec() < end:
 			for h in held:
-				send(h, false)
+				_rec(w, h, false)
 			held.clear()
 			for i in rng.randi_range(1, 2):
 				var k: String = pool[rng.randi() % pool.size()]
-				send(k, true)
+				_rec(w, k, true)
 				held.append(k)
-				out.inputs += 1
 			if clicks and rng.randf() < 0.2:
-				await click_at(rng.randf() * vp.x, rng.randf() * vp.y)
-				out.inputs += 1
-			var ticks := rng.randi_range(1, 5)
-			for s in ticks:
+				var x := snappedf(rng.randf() * vp.x, 1)
+				var y := snappedf(rng.randf() * vp.y, 1)
+				w.trace.append({"t": snappedf(secs(), 0.01), "click_at": [x, y]})
+				w.out.inputs += 1
+				await click_at(x, y)
+			for s in rng.randi_range(1, 5):
 				await wait(0.1)
-				var t := secs()
-				var keys := ", ".join(held)
-				var f := fps()
-				if t > 0.5 and f > 0 and f < min_fps:
-					min_fps = f
-					out.min_fps_keys = keys
-				var cs := tree.current_scene.scene_file_path if tree.current_scene else ""
-				if cs != scene:
-					scene = cs
-					out.scenes.append({"t": t, "scene": cs})
-					var low := cs.get_file().to_lower()
-					if not dead and (low.contains("over") or low.contains("death") or low.contains("dead") or low.contains("lose") or low.contains("died")):
-						dead = true
-						out.deaths.append({"t": t, "how": "the game went to " + cs.get_file()})
-				if p_path != "" and not dead:
-					var pn := tree.root.get_node_or_null(p_path)
-					if pn == null:
-						dead = true
-						out.deaths.append({"t": t, "how": "the player was removed"})
-					else:
-						var pos = _pos(pn)
-						if pos != null:
-							if is_nan(pos.x) or is_nan(pos.y):
-								_once(out, said, "glitch", "the player's position broke (NaN) while pressing %s" % keys, p_path)
-							elif pos is Vector3 and pos.y < float(cfg.get("fall_y", -200.0)):
-								out.fell = true
-								_once(out, said, "glitch", "the player fell out of the world (y = %.0f) while pressing %s" % [pos.y, keys], p_path)
-							elif pos is Vector2 and abs(pos.y) > float(cfg.get("fall_2d", 20000.0)):
-								out.fell = true
-								_once(out, said, "glitch", "the player went far off the map (y = %.0f) while pressing %s" % [pos.y, keys], p_path)
-				for h in health:
-					var hn := tree.root.get_node_or_null(str(h.path))
-					if hn == null:
-						continue
-					var v = hn.get(str(h.prop))
-					if typeof(v) != TYPE_INT and typeof(v) != TYPE_FLOAT:
-						continue
-					if v < 0:
-						_once(out, said, "numbers", "%s's %s went below zero (%s)" % [h.name, h.prop, str(v)], str(h.path))
-					if h.max != null and v > h.max:
-						_once(out, said, "numbers", "%s's %s is %s, over its max of %s" % [h.name, h.prop, str(v), str(h.max)], str(h.path))
-					if str(h.path) == p_path and v <= 0 and not dead:
-						dead = true
-						out.deaths.append({"t": t, "how": "health reached %s" % str(v)})
+				_tick(w, ", ".join(held))
 		for h in held:
-			send(h, false)
+			_rec(w, h, false)
 		await tree.process_frame
-		out.min_fps = 0.0 if min_fps == 100000.0 else min_fps
-		out.seconds = secs()
-		return out
+		return _done(w)
 
-	func _once(out: Dictionary, said: Dictionary, kind: String, text: String, where: String) -> void:
-		var key := kind + where
-		if said.has(key):
+	## Replays a recorded trace with its timing, watching the same things
+	## as mash. Used by replay tests.
+	func replay(trace: Array) -> Dictionary:
+		var w := _watcher()
+		var t0 := secs()
+		var held: Dictionary = {}
+		for e in trace:
+			var at := float(e.get("t", 0.0))
+			while secs() - t0 < at:
+				await wait(0.05)
+				_tick(w, ", ".join(held.keys()))
+			if e.has("click_at"):
+				await click_at(float(e.click_at[0]), float(e.click_at[1]))
+			elif e.has("click"):
+				await click_check(str(e.click))
+			elif e.has("key"):
+				send(str(e.key), bool(e.get("down", true)))
+				if e.get("down", true):
+					held[str(e.key)] = true
+				else:
+					held.erase(str(e.key))
+		for k in held.keys():
+			send(k, false)
+		for i in 10:
+			await wait(0.1)
+			_tick(w, "")
+		return _done(w)
+
+	func _rec(w: Dictionary, k: String, down: bool) -> void:
+		send(k, down)
+		w.trace.append({"t": snappedf(secs(), 0.01), "key": k, "down": down})
+		if down:
+			w.out.inputs += 1
+
+	func _watcher() -> Dictionary:
+		var p := player()
+		var w := {
+			"out": {"inputs": 0, "issues": [], "deaths": [], "scenes": [], "min_fps": 0.0, "min_fps_keys": "", "fell": false},
+			"said": {}, "trace": [], "dead": false, "min_fps": 100000.0,
+			"p_path": str(p.get_path()) if p else "",
+			"scene": tree.current_scene.scene_file_path if tree.current_scene else "",
+			"last_pos": _pos(p) if p else null,
+			"sig": "", "still_since": secs(),
+			"health": cfg.get("health", []) + cfg.get("resources", []),
+		}
+		w.sig = _screen_sig(w)
+		return w
+
+	func _done(w: Dictionary) -> Dictionary:
+		w.out.min_fps = 0.0 if w.min_fps == 100000.0 else w.min_fps
+		w.out.seconds = secs()
+		w.out.trace = w.trace
+		return w.out
+
+	## What the screen shows, in short: player spot, scene, visible text and
+	## watched numbers. When it stays the same while input goes in, the
+	## game may be soft-locked.
+	func _screen_sig(w: Dictionary) -> String:
+		var parts: Array = [w.scene]
+		var pn := tree.root.get_node_or_null(str(w.p_path)) if w.p_path != "" else null
+		if pn:
+			var pos = _pos(pn)
+			if pos != null:
+				parts.append(str(pos.round()))
+		var n := 0
+		for c in _all(tree.root):
+			if n > 60:
+				break
+			if c is Label or c is RichTextLabel or c is BaseButton:
+				if c.is_visible_in_tree():
+					parts.append(_text(c))
+					n += 1
+			elif c is Node2D or c is Node3D:
+				if (c is CharacterBody2D or c is RigidBody2D or c is CharacterBody3D or c is RigidBody3D or c is AnimatedSprite2D) and n < 60:
+					var cp = _pos(c)
+					if cp != null:
+						parts.append(str(cp.round()))
+						n += 1
+		for h in w.health:
+			var hn := tree.root.get_node_or_null(str(h.path))
+			if hn:
+				parts.append(str(hn.get(str(h.prop))))
+		return "|".join(parts)
+
+	func _tick(w: Dictionary, keys: String) -> void:
+		var out: Dictionary = w.out
+		var t := secs()
+		var f := fps()
+		if t > 0.5 and f > 0 and f < w.min_fps:
+			w.min_fps = f
+			out.min_fps_keys = keys
+		var cs := tree.current_scene.scene_file_path if tree.current_scene else ""
+		var changed_scene := false
+		if cs != w.scene:
+			w.scene = cs
+			changed_scene = true
+			out.scenes.append({"t": t, "scene": cs})
+			var low := cs.get_file().to_lower()
+			if not w.dead and (low.contains("over") or low.contains("death") or low.contains("dead") or low.contains("lose") or low.contains("died")):
+				w.dead = true
+				out.deaths.append({"t": t, "how": "the game went to " + cs.get_file()})
+		var died_now := false
+		if w.p_path != "" and not w.dead:
+			var pn := tree.root.get_node_or_null(str(w.p_path))
+			if pn == null:
+				w.dead = true
+				died_now = true
+				out.deaths.append({"t": t, "how": "the player was removed"})
+			else:
+				var pos = _pos(pn)
+				if pos != null:
+					if is_nan(pos.x) or is_nan(pos.y):
+						_flag(w, "glitch", "the player's position broke (NaN) while pressing %s" % keys, str(w.p_path))
+					elif pos is Vector3 and pos.y < float(cfg.get("fall_y", -200.0)):
+						out.fell = true
+						_flag(w, "glitch", "the player fell out of the world (y = %.0f) while pressing %s" % [pos.y, keys], str(w.p_path))
+					elif pos is Vector2 and abs(pos.y) > float(cfg.get("fall_2d", 20000.0)):
+						out.fell = true
+						_flag(w, "glitch", "the player went far off the map (y = %.0f) while pressing %s" % [pos.y, keys], str(w.p_path))
+					elif w.last_pos != null and typeof(w.last_pos) == typeof(pos) and not changed_scene:
+						_moved(w, pn, w.last_pos, pos, keys)
+					w.last_pos = pos
+		for h in w.health:
+			var hn := tree.root.get_node_or_null(str(h.path))
+			if hn == null:
+				continue
+			var v = hn.get(str(h.prop))
+			if typeof(v) != TYPE_INT and typeof(v) != TYPE_FLOAT:
+				continue
+			if v < 0:
+				_flag(w, "numbers", "%s's %s went below zero (%s)" % [h.name, h.prop, str(v)], str(h.path))
+			if h.get("max") != null and v > h.max:
+				_flag(w, "numbers", "%s's %s is %s, over its max of %s" % [h.name, h.prop, str(v), str(h.max)], str(h.path))
+			if str(h.path) == w.p_path and str(h.prop) in ["health", "hp", "life", "hit_points"] and v <= 0 and not w.dead:
+				w.dead = true
+				out.deaths.append({"t": t, "how": "health reached %s" % str(v)})
+		# Soft lock: input keeps going in, nothing on screen changes.
+		var sig := _screen_sig(w)
+		if sig != w.sig or died_now or changed_scene:
+			w.sig = sig
+			w.still_since = t
+		elif keys != "" and t - w.still_since > float(cfg.get("softlock_s", 8.0)):
+			_flag(w, "glitch", "soft lock: nothing on screen reacted to %.0f s of button mashing (last keys %s)" % [t - w.still_since, keys], "")
+
+	## Teleports and walking through walls, between two player samples.
+	func _moved(w: Dictionary, pn: Node, a: Variant, b: Variant, keys: String) -> void:
+		var d: float = (b - a).length()
+		var far := float(cfg.get("teleport_3d", 8.0)) if b is Vector3 else float(cfg.get("teleport_2d", 400.0))
+		if d > far:
+			_flag(w, "glitch", "the player jumped %.0f %s in a moment (teleport?) while pressing %s" % [d, "m" if b is Vector3 else "px", keys], str(w.p_path))
 			return
-		said[key] = true
-		out.issues.append({"kind": kind, "text": text, "where": where, "t": secs()})
+		if d < 0.001 or not (pn is CollisionObject2D or pn is CollisionObject3D):
+			return
+		var hit := {}
+		if pn is CollisionObject2D:
+			var q := PhysicsRayQueryParameters2D.create(a, b, pn.collision_mask, [pn.get_rid()])
+			hit = pn.get_world_2d().direct_space_state.intersect_ray(q)
+		else:
+			var q3 := PhysicsRayQueryParameters3D.create(a, b, pn.collision_mask, [pn.get_rid()])
+			hit = pn.get_world_3d().direct_space_state.intersect_ray(q3)
+		if hit.is_empty():
+			return
+		var col = hit.get("collider")
+		if not (col is StaticBody2D or col is StaticBody3D):
+			return
+		# One-way platforms are meant to be passed through.
+		if col is CollisionObject2D:
+			var owner_id: int = col.shape_find_owner(int(hit.get("shape", 0)))
+			if col.is_shape_owner_one_way_collision_enabled(owner_id):
+				return
+		_flag(w, "glitch", "the player went through %s (clipped through a wall) while pressing %s" % [_short(col), keys], _short(col))
+
+	func _flag(w: Dictionary, kind: String, text: String, where: String) -> void:
+		var key := kind + where + text.left(24)
+		if w.said.has(key):
+			return
+		w.said[key] = true
+		w.out.issues.append({"kind": kind, "text": text, "where": where, "t": secs(), "trace": w.trace.duplicate()})
 
 	func run_user(src: String) -> Dictionary:
 		var s: GDScript

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"regexp"
 	"strings"
 	"time"
 
@@ -81,12 +82,33 @@ func (m *Manager) AddNote(nt store.Note) (store.Note, bool, error) {
 	if nt.At.IsZero() {
 		nt.At = time.Now()
 	}
+	// What B.M.O's bot, a script or the game found reproduces by itself.
+	// A person's or an agent's note waits until someone sees it too
+	// (playtest-lab's rule for persona playtesters).
+	switch nt.Source {
+	case "bot", "script", "game":
+		nt.Verified = true
+	}
+	if len(nt.Repro) > 64<<10 {
+		nt.Repro = ""
+	}
 	n, added, err := m.db.AddNote(nt)
 	if err != nil {
 		return nt, false, err
 	}
 	nt.N = n
 	return nt, added, nil
+}
+
+// Note returns one note.
+func (m *Manager) Note(id string, n int) (store.Note, bool) {
+	notes, _ := m.db.Notes(id)
+	for _, x := range notes {
+		if x.N == n {
+			return x, true
+		}
+	}
+	return store.Note{}, false
 }
 
 // gameEvent is a line a game prints for B.M.O:
@@ -108,6 +130,12 @@ type gameEvent struct {
 	Value    *float64 `json:"value"`
 	Max      *float64 `json:"max"`
 	Min      *float64 `json:"min"`
+	Item     string   `json:"item"`
+	Cost     *float64 `json:"cost"`
+	Changed  *bool    `json:"changed"`
+	What     string   `json:"what"`
+	Needs    string   `json:"needs"`
+	Has      *bool    `json:"has"`
 }
 
 const gamePrefix = "[bmo] "
@@ -133,6 +161,78 @@ func (m *Manager) gameLines(id string, l *live, lines []store.LogLine) {
 			_, _, _ = m.AddNote(nt)
 		}
 	}
+}
+
+func orDefault(s, d string) string {
+	if strings.TrimSpace(s) == "" {
+		return d
+	}
+	return s
+}
+
+// goalCheck notes a goal the game reported without a win soon after
+// (playtest-agent's goal-without-win).
+func (m *Manager) goalCheck(id string, l *live, now time.Time) {
+	m.mu.Lock()
+	g := l.goalAt
+	if !g.IsZero() && now.Sub(g) > 5*time.Second {
+		l.goalAt = time.Time{}
+	} else {
+		g = time.Time{}
+	}
+	m.mu.Unlock()
+	if !g.IsZero() {
+		_, _, _ = m.AddNote(store.Note{RunID: id, By: "game", Source: "game", Kind: "glitch", At: now,
+			Text: "reached the goal but the game didn't finish the level (no win within 5 s)"})
+	}
+}
+
+// Comparison is how a run's notes differ from the run of the same game
+// before it.
+type Comparison struct {
+	Previous string   `json:"previous"`
+	New      []int    `json:"new"`  // note numbers on this run not on the last one
+	Gone     []string `json:"gone"` // notes the last run had that this one doesn't
+}
+
+var digits = regexp.MustCompile(`[0-9]+(\.[0-9]+)?`)
+
+func noteKey(n store.Note) string {
+	return n.Kind + "|" + n.Where + "|" + digits.ReplaceAllString(strings.ToLower(n.Text), "#")
+}
+
+// Compare lines this run's notes up with the last run of the same game.
+// Numbers in the text are ignored, so "fell to 12 FPS" matches "fell to 14 FPS".
+func (m *Manager) Compare(id string) (Comparison, bool) {
+	r, err := m.db.GetRun(id)
+	if err != nil {
+		return Comparison{}, false
+	}
+	prev, ok := m.db.PreviousRun(r)
+	if !ok {
+		return Comparison{}, false
+	}
+	now, _ := m.db.Notes(id)
+	before, _ := m.db.Notes(prev.ID)
+	c := Comparison{Previous: prev.ID, New: []int{}, Gone: []string{}}
+	had := map[string]bool{}
+	for _, n := range before {
+		had[noteKey(n)] = true
+	}
+	has := map[string]bool{}
+	for _, n := range now {
+		has[noteKey(n)] = true
+		if !had[noteKey(n)] {
+			c.New = append(c.New, n.N)
+		}
+	}
+	for _, n := range before {
+		// Only what a bot or the game finds is expected to come back.
+		if !has[noteKey(n)] && n.Source != "person" && n.Source != "agent" {
+			c.Gone = append(c.Gone, n.Text)
+		}
+	}
+	return c, true
 }
 
 func num(f *float64) string {
@@ -181,6 +281,34 @@ func (m *Manager) judge(l *live, ev gameEvent, at time.Time) []store.Note {
 		if ev.Max != nil && *ev.Value > *ev.Max {
 			return []store.Note{{Kind: "numbers", Text: fmt.Sprintf("%s's health is %s, over its max of %s", who, num(ev.Value), num(ev.Max))}}
 		}
+	case "buy":
+		item := clip(orDefault(ev.Item, "something"), 60)
+		if ev.Cost == nil || ev.Before == nil {
+			return nil
+		}
+		if *ev.Cost > *ev.Before {
+			return []store.Note{{Kind: "numbers", Text: fmt.Sprintf("bought %s for %s with only %s", item, num(ev.Cost), num(ev.Before))}}
+		}
+		if ev.After != nil && math.Abs(*ev.After-(*ev.Before-*ev.Cost)) > 0.001 {
+			w := *ev.Before - *ev.Cost
+			return []store.Note{{Kind: "numbers", Text: fmt.Sprintf("buying %s: %s - %s should leave %s, the game says %s", item, num(ev.Before), num(ev.Cost), num(&w), num(ev.After))}}
+		}
+	case "use":
+		if ev.Changed != nil && !*ev.Changed {
+			return []store.Note{{Kind: "glitch", Text: fmt.Sprintf("used %s and nothing changed (wasted)", clip(orDefault(ev.Item, "an item"), 60))}}
+		}
+	case "open":
+		if ev.Needs != "" && ev.Has != nil && !*ev.Has {
+			return []store.Note{{Kind: "glitch", Text: fmt.Sprintf("opened %s without %s", clip(orDefault(ev.What, "something"), 60), clip(ev.Needs, 60))}}
+		}
+	case "goal":
+		m.mu.Lock()
+		l.goalAt = at
+		m.mu.Unlock()
+	case "win":
+		m.mu.Lock()
+		l.goalAt = time.Time{}
+		m.mu.Unlock()
 	case "spawn":
 		m.mu.Lock()
 		if l.spawned == nil {

@@ -33,7 +33,7 @@ button:disabled{opacity:.55;cursor:default}
 input,select{font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:9px 10px;min-height:44px;width:100%}
 label{display:block;font-size:13px;color:var(--quiet);margin-bottom:4px}
 .grid{display:grid;gap:12px}
-.form{grid-template-columns:2fr 1fr 1fr 1fr 1fr 110px auto;align-items:end}
+.form{grid-template-columns:2fr 1fr 1fr 1fr 1fr 1fr 110px auto;align-items:end}
 .form details{grid-column:1/-1}
 .form details .grid{grid-template-columns:repeat(3,minmax(0,200px));margin-top:8px}
 summary{cursor:pointer;color:var(--quiet);min-height:32px}
@@ -80,7 +80,7 @@ textarea{font:13px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--
 .levels button[aria-pressed="true"]{background:var(--accent);border-color:var(--accent);color:var(--accent-ink);font-weight:600}
 .did{margin:8px 0 0;padding-left:0;list-style:none;font-size:13px;max-height:14em;overflow:auto}
 .notes{list-style:none;margin:0;padding:0}
-.notes li{display:grid;grid-template-columns:1fr auto auto;gap:10px;padding:10px 0;border-bottom:1px solid var(--line);align-items:start}
+.notes li{display:grid;grid-template-columns:1fr auto 150px;gap:10px;padding:10px 0;border-bottom:1px solid var(--line);align-items:start}
 .notes img{width:140px;border-radius:6px;border:1px solid var(--line);cursor:zoom-in;display:block}
 .notes h3{font-size:13px;margin:14px 0 2px;color:var(--quiet);text-transform:uppercase;letter-spacing:.03em}
 .sev-blocker{color:var(--bad)}.sev-major{color:var(--warn)}.sev-minor{color:var(--quiet)}
@@ -171,6 +171,7 @@ async function listPage() {
       <div><label for="path">Folder with project.godot</label><input id="path" placeholder="(top of repo)"></div>
       <div><label for="gpu">Renderer</label><select id="gpu"><option value="">CPU (software)</option>${info && info.gpu ? `<option value="nvidia">NVIDIA GPU</option>` : ""}</select></div>
       <div><label for="prof">Hardware</label><select id="prof">${(info ? info.profiles : []).map(p => `<option value="${esc(p.name)}">${esc(p.name)} (${esc(p.cpus)} cores, ${Math.round(p.memory_mb/1024*10)/10} GB)</option>`).join("")}</select></div>
+      <div><label for="pt0">Playtest right away</label><select id="pt0"><option value="">No</option><option value="basic">Button masher</option><option value="advanced" selected>Advanced checks</option></select></div>
       <div><label for="cap">FPS cap (-1 = none)</label><input id="cap" type="number" min="-1" max="1000" placeholder="${info && info.budget && info.budget.fps_cap ? info.budget.fps_cap + " (default)" : "none"}"></div>
       <div><button class="primary" type="submit">Start run</button></div>
       <details><summary>Exact limits instead of a preset</summary><div class="grid">
@@ -189,7 +190,8 @@ async function listPage() {
     const st = $("#sfst"); st.textContent = "Starting…"; st.className = "status";
     try {
       const r = await api("/api/runs", {method:"POST", body:JSON.stringify({repo:$("#repo").value.trim(), ref:$("#ref").value.trim(), path:$("#path").value.trim(), gpu:$("#gpu").value,
-        profile:$("#prof").value, cpus:Number($("#cpus").value)||0, memory_mb:Number($("#mem").value)||0, fps_cap:Number($("#cap").value)||0})});
+        profile:$("#prof").value, cpus:Number($("#cpus").value)||0, memory_mb:Number($("#mem").value)||0, fps_cap:Number($("#cap").value)||0,
+        playtest: $("#pt0").value ? {level:$("#pt0").value} : undefined})});
       location.hash = "#/runs/" + r.id;
     } catch (err) { st.textContent = err.message; st.className = "status err"; }
   };
@@ -293,9 +295,12 @@ async function runPage(id) {
     document.querySelectorAll("[data-level]").forEach(b => b.setAttribute("aria-pressed", b.dataset.level === level));
     const secs = `<div><label for="ptsec">Mash buttons for (seconds)</label><input id="ptsec" type="number" min="3" max="120" value="20"></div>`;
     const player = `<div><label for="ptplayer">Player node (if B.M.O can't find it)</label><input id="ptplayer" placeholder="Player"></div>`;
+    const presetSel = d => `<div><label for="ptpreset">Preset test</label><select id="ptpreset">${["auto","menus","platformer","topdown","3d","none"].map(p => `<option value="${p}"${p === d ? " selected" : ""}>${{auto:"Pick for this game",menus:"Menus and buttons",platformer:"Platformer",topdown:"Top-down","3d":"3D / first person",none:"None"}[p]}</option>`).join("")}</select></div>`;
+    const rounds = `<div><label for="ptrounds">Rounds (different random presses)</label><input id="ptrounds" type="number" min="1" max="5" value="1"></div>`;
     const go = `<div><button class="primary" id="ptgo" type="button">Run playtest</button></div>`;
-    if (level === "basic") $("#ptform").innerHTML = `<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(200px,1fr));align-items:end">${secs}${player}${go}</div>`;
-    if (level === "advanced") $("#ptform").innerHTML = `<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(200px,1fr));align-items:end">${secs}${player}${go}</div>
+    if (level === "basic") $("#ptform").innerHTML = `<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(180px,1fr));align-items:end">${secs}${rounds}${presetSel("none")}${player}${go}</div>`;
+    if (level === "advanced") $("#ptform").innerHTML = `<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(180px,1fr));align-items:end">${secs}${rounds}${presetSel("auto")}${player}${go}</div>
+      <p class="muted" style="font-size:13px">Also runs the game's own tests: bmo/playtest.gd, bmo/tests/*.gd and bmo/replays/*.gd.</p>
       <details style="margin-top:10px"><summary>Your own playtest script (optional)</summary>
       <label for="ptscript">GDScript with func play(bot). Leave empty to use the game's bmo/playtest.gd, if it has one.</label>
       <textarea id="ptscript" spellcheck="false" placeholder="extends RefCounted&#10;&#10;func play(bot) -> void:&#10;&#9;await bot.hold(&quot;Right&quot;, 2.0)&#10;&#9;var p = bot.player()&#10;&#9;bot.expect(p.position.x > 600, &quot;cramped&quot;, &quot;couldn't walk past the first wall&quot;)"></textarea></details>`;
@@ -317,6 +322,8 @@ async function runPage(id) {
     const body = {level};
     if ($("#ptsec")) body.seconds = Number($("#ptsec").value) || 20;
     if ($("#ptplayer")) body.player = $("#ptplayer").value.trim();
+    if ($("#ptpreset")) body.preset = $("#ptpreset").value;
+    if ($("#ptrounds")) body.rounds = Number($("#ptrounds").value) || 1;
     if ($("#pttodo")) body.todo = $("#pttodo").value;
     if ($("#ptscript")) body.script = $("#ptscript").value;
     const st = $("#ptst"); st.className = "status"; st.textContent = "Starting the playtest…";
@@ -333,25 +340,30 @@ async function runPage(id) {
       $("#ptst").className = "status" + (p.state === "failed" ? " err" : "");
       $("#ptst").textContent = p.state === "running" ? `The ${lvl} playtest is running (${dur(p.started)})…` :
         p.state === "failed" ? `The ${lvl} playtest stopped: ${p.error}` : `The ${lvl} playtest finished in ${dur(p.started, p.ended)} and found ${p.found} new ${p.found === 1 ? "problem" : "problems"}.`;
-      $("#ptdid").innerHTML = (p.did || []).map(x => `<li>${esc(x)}</li>`).join("");
+      const mt = p.metrics;
+      $("#ptdid").innerHTML = (mt ? `<li><b>${mt.rounds} rounds of ${mt.seconds_each} s:</b> died in ${mt.died_in}${mt.died_in ? ` (fastest 10%: ${mt.died_p10_s} s, median ${mt.died_median_s} s, slowest 10%: ${mt.died_p90_s} s)` : ""}${mt.min_fps_median ? `, lowest FPS median ${mt.min_fps_median}` : ""}</li>` : "") + (p.did || []).map(x => `<li>${esc(x)}</li>`).join("");
       if ($("#ptgo")) $("#ptgo").disabled = ptRunning;
     }
-    const sig = d.notes.map(n => n.n).join(",");
+    const sig = d.notes.map(n => n.n + (n.verified ? "v" : "")).join(",") + JSON.stringify(d.compare || "");
     if (sig === notesSig) return;
     notesSig = sig;
     $("#fbcount").textContent = d.notes.length ? `· ${d.notes.length}` : "";
-    if (!d.notes.length) { $("#notes").innerHTML = `<p class="muted">No feedback yet. Run a playtest, add a note, or let an agent play.</p>`; return; }
+    const c = d.compare;
+    const cmp = c ? `<p class="kv" style="margin:0 0 6px"><span>Since <a href="#/runs/${esc(c.previous)}">the last run of this game</a>: <b>${c.new.length}</b> new</span><span><b>${c.gone.length}</b> gone</span>${c.gone.length ? `<span title="${esc(c.gone.join("\n"))}">gone: ${esc(c.gone.slice(0,3).join("; "))}${c.gone.length > 3 ? "…" : ""}</span>` : ""}</p>` : "";
+    const isNew = new Set(c ? c.new : []);
+    if (!d.notes.length) { $("#notes").innerHTML = cmp + `<p class="muted">No feedback yet. Run a playtest, add a note, or let an agent play.</p>`; return; }
     const label = Object.fromEntries(d.kinds.map(k => [k.name, k.label]));
     const groups = d.kinds.filter(k => d.notes.some(n => n.kind === k.name));
-    $("#notes").innerHTML = groups.map(k => {
+    $("#notes").innerHTML = cmp + groups.map(k => {
       const list = d.notes.filter(n => n.kind === k.name);
       return `<h3>${esc(label[k.name])} · ${list.length}</h3><ul class="notes">${list.map(n => `<li>
-        <div><span class="badge sev-${esc(n.severity)}">${esc(n.severity)}</span> ${esc(n.text)}
+        <div><span class="badge sev-${esc(n.severity)}">${esc(n.severity)}</span>${n.verified ? "" : ` <span class="badge sev-minor" title="From a person or an agent; nobody has seen it again yet">unverified</span>`}${c && isNew.has(n.n) ? ` <span class="badge s-running">new</span>` : ""} ${esc(n.text)}
           <div class="muted" style="font-size:12px">${n.where ? esc(n.where) + " · " : ""}${esc(n.by)} (${esc(n.source)}) · ${ago(n.at)}</div></div>
         <div>${n.shot ? `<img loading="lazy" alt="Screenshot for note ${n.n}" src="/api/runs/${id}/shots/${n.shot}" data-zoom>` : ""}</div>
-        <div><button type="button" data-del="${n.n}" aria-label="Remove note ${n.n}">Remove</button></div></li>`).join("")}</ul>`;
+        <div style="display:flex;flex-direction:column;gap:6px">${n.verified ? "" : `<button type="button" data-ver="${n.n}">I saw it too</button>`}${n.repro ? `<a class="btn" href="/api/runs/${id}/notes/${n.n}/replay.gd" download title="A GDScript file for the game's bmo/replays/ folder: every playtest plays these inputs back">Replay test</a>` : ""}<button type="button" data-del="${n.n}" aria-label="Remove note ${n.n}">Remove</button></div></li>`).join("")}</ul>`;
     }).join("");
     document.querySelectorAll("#notes img[data-zoom]").forEach(img => img.onclick = () => { $("#zoomimg").src = img.src; $("#zoomimg").alt = img.alt; $("#zoom").showModal(); });
+    document.querySelectorAll("[data-ver]").forEach(b => b.onclick = async () => { b.disabled = true; await api(`/api/runs/${id}/notes/${b.dataset.ver}/verify`, {method:"POST"}).catch(() => {}); notesSig = ""; loadNotes(); });
     document.querySelectorAll("[data-del]").forEach(b => b.onclick = async () => { b.disabled = true; await api(`/api/runs/${id}/notes/${b.dataset.del}`, {method:"DELETE"}).catch(() => {}); notesSig = ""; loadNotes(); });
   };
   $("#nf").onsubmit = async e => {

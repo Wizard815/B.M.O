@@ -46,7 +46,10 @@ Every run has a **Feedback** list: playtester notes like "cramped here",
 broken", "the health math is off". B.M.O's playtest bot files them at four
 levels (button masher, your to-do list, advanced checks with your own
 script, or an agent playing over MCP), and so can you, agents and the game
-itself ([docs/playtest.md](docs/playtest.md)).
+itself ([docs/playtest.md](docs/playtest.md)). The simple way: start a run with
+**Playtest right away** and read the list. Preset tests (menus, platformer,
+top-down, 3D) need nothing in the game; a game can ship its own tests in
+`bmo/tests/`, and any note B.M.O saw can become a replay test.
 
 Workshop runs the containers: B.M.O is a caller there with its own key and
 limits, and reaches each run's runner and live view through Workshop

@@ -29,6 +29,8 @@ Workflow:
 2. run_project (add profiling: true to measure), then take_screenshot, get_ui_elements, simulate_input, run_script, get_debug_output, profile_project. Headless editing tools (create_scene, add_node, validate, ...) work too and change only the run's copy of the project.
 3. bmo_run_report for errors, frame rate and steps; bmo_stop_run when done. Idle runs end by themselves.
 
+Testing your own game: write playtest scripts in the game's bmo/tests/*.gd (the write_playtest prompt has the bot API); every playtest runs them and files what they find. Start a run with playtest: {"level": "advanced"} to test right away.
+
 Playtesting: bmo_playtest runs B.M.O's playtest bot (level basic: start the game, press every button, mash keys; todo: a to-do list of steps; advanced: basic plus animation, picture, text, movement and health checks and the game's own bmo/playtest.gd). Then play the game yourself like a first-time player and file what a playtester would say with bmo_note: cramped spots, things that look bad, dying too fast, glitches, buttons or controls that don't work, broken animations (hands, rigs), numbers that don't add up (health, damage), lag. bmo_feedback lists every note on the run. The playtest prompt has the full brief.
 
 projectPath is always the run's project, so leave it out. Every runtime tool takes an optional run_id; without it the call goes to your current run. Frame rates come from software rendering unless the run was started with gpu: "nvidia". To test a weaker machine, start the run with profile (laptop, low-end, potato) or cpus and memory_mb, and fps_cap to lock the frame rate. Runs are capped at the lab's default frame rate (usually 60) unless you pass fps_cap: -1. The lab shares the server with other work: if a start is refused because the server is busy or the lab's CPU budget is used up, pick a smaller profile, stop a finished run, or try again later.`
@@ -39,6 +41,40 @@ func kindList() []string {
 		out[i] = k.Name
 	}
 	return out
+}
+
+// WritePlaytestPrompt is the brief for the agent building a game, so it
+// can leave tests for B.M.O in the repo.
+func WritePlaytestPrompt(what string) string {
+	b := `You are writing playtest scripts for B.M.O, a Godot test lab, so it can check this game every time it runs.
+
+Put each test in the game's repo as bmo/tests/<name>.gd (B.M.O runs every file there, plus bmo/playtest.gd and bmo/replays/*.gd, on a freshly started game each time). A test looks like this:
+
+extends RefCounted
+
+func play(bot) -> void:
+	await bot.click("Start")            # a button by text, name or path; returns true if it reacted
+	await bot.wait(1.0)
+	await bot.hold("move_right", 2.0)  # an input action, or a key: "Right", "Space", "W"
+	await bot.press("jump")
+	var p = bot.player()                # the "player" group, or the first CharacterBody
+	bot.expect(p.global_position.x > 600, "cramped", "couldn't get past the first wall")
+	bot.expect(p.health == 100, "numbers", "lost health just by walking")
+	bot.expect(bot.see("Level 1"), "control", "the level title never showed")
+
+The bot has: click(name), click_at(x, y), press(key_or_action), hold(key_or_action, seconds), type_text(text), wait(seconds), see(text), node(path_or_name), player(), fps(), secs(), replay(trace), tree (the SceneTree), expect(ok, kind, text) and note(kind, text, where). Kinds: ` + kindNames() + `. A test has about 100 seconds.
+
+Write the text of each expect the way a playtester would say it went wrong. Test what the game promises: the first room can be crossed, the shop takes money right, a hit takes the right health, the menus have a way back, the boss can be beaten.
+
+Also print one line when things happen, so B.M.O can check the numbers itself (outside B.M.O it's only a log line):
+  print("[bmo] ", JSON.stringify({"bmo": "damage", "who": "player", "before": hp_before, "amount": dmg, "after": health, "max": max_health}))
+Other events: heal, health, spawn, death, buy (item, cost, before, after), use (item, changed), open (what, needs, has), goal, win, note (kind, text).
+
+Then commit, call bmo_start_run with the repo, ref and playtest: {"level": "advanced"}, wait a minute, and read bmo_feedback. Fix what it finds, push, and run it again until the notes are gone.`
+	if strings.TrimSpace(what) != "" {
+		b += "\n\nWhat to test:\n" + strings.TrimSpace(what)
+	}
+	return b
 }
 
 // PlaytestPrompt is the brief for an agent playing the game as a tester.
@@ -99,6 +135,7 @@ func LabTools() []mcp.Tool {
 				"cpus":      map[string]any{"type": "number", "description": "Exact CPU cores instead of a profile, e.g. 1.5."},
 				"memory_mb": map[string]any{"type": "integer", "description": "Exact memory limit in MB instead of a profile. The game is killed if it goes over."},
 				"fps_cap":   map[string]any{"type": "integer", "description": "Cap the game's frame rate (Godot's max_fps), e.g. 30. Leave out for the lab's default cap (usually 60, to save power); -1 for no cap, when you need the top frame rate."},
+				"playtest":  map[string]any{"type": "object", "description": "Playtest as soon as the run is ready, with the same fields as bmo_playtest, e.g. {\"level\": \"advanced\"}. Read the results with bmo_feedback."},
 			}),
 		},
 		{
@@ -130,7 +167,15 @@ func LabTools() []mcp.Tool {
 				"player":    str("The player node (path or name), when it isn't in the \"player\" group and isn't a CharacterBody."),
 				"scene":     str("Scene to start, e.g. levels/level1.tscn. Default: the main scene."),
 				"keep_game": map[string]any{"type": "boolean", "description": "Don't restart the game first, e.g. to run a to-do list from where you left it."},
+				"preset":    map[string]any{"type": "string", "enum": append([]string{"none"}, Presets...), "description": "A preset test B.M.O carries: menus (every screen has a way back), platformer (jump, run right, land), topdown (walk a square, action buttons), 3d (forward, mouse look, jump). auto picks one; the default for advanced."},
+				"rounds":    map[string]any{"type": "integer", "description": "Mash this many times (1 to 5) with different seeds, restarting the game in between, and report deaths across rounds (p10, median, p90)."},
 			}),
+		},
+		{
+			Name: "bmo_replay_test",
+			Description: "Turn a note's recorded inputs into a replay test: a GDScript file for the game's bmo/replays/ folder. Every playtest plays it back and files the problem again while it's still there. " +
+				"Notes from button presses and mashing have recorded inputs.",
+			InputSchema: obj(map[string]any{"run_id": runIDProp, "note": map[string]any{"type": "integer", "description": "The note number (#n in bmo_feedback)."}}, "note"),
 		},
 		{
 			Name: "bmo_note",

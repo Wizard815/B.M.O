@@ -19,8 +19,17 @@ type Run struct {
 	Repo      string    `json:"repo"`
 	Ref       string    `json:"ref"`
 	Path      string    `json:"path"`
-	By        string    `json:"by"` // who started it: an MCP client name or "dashboard"
-	GPU       string    `json:"gpu"`
+	By        string    `json:"by"`       // who started it: an MCP client name or "dashboard"
+	GPU       string    `json:"gpu"`      // GPU kind the run is on ("" = CPU), e.g. mi50
+	GPUMode   string    `json:"gpu_mode"` // what was asked: "" (CPU first), "cpu", "auto" or a kind
+	GPUReason string    `json:"gpu_reason"`
+	GPUOrder  string    `json:"gpu_order"` // GPU choices in order, comma list ("p4,codebox/mi50")
+	CPUNode   string    `json:"cpu_node"`  // machine asked for the CPU part ("" = Workshop's default)
+	Node      string    `json:"node"`      // machine Workshop put the run on ("" = its default)
+	Renderer  string    `json:"renderer"`  // from Godot's "Using Device" line
+	Moved     string    `json:"moved"`     // set when the run moved to a GPU
+	MovedAt   time.Time `json:"moved_at"`
+	GPUNote   string    `json:"gpu_note"` // the last word on moving to a GPU, e.g. "no free GPU: ..."
 	Godot     string    `json:"godot"`
 	Status    string    `json:"status"` // queued, starting, running, stopping, done, failed
 	Phase     string    `json:"phase"`  // runner state while starting
@@ -148,7 +157,9 @@ func Open(path string) (*Store, error) {
 	}
 	// Columns added after the first release.
 	for _, col := range []string{"profile TEXT DEFAULT ''", "cpus REAL DEFAULT 0", "memory_mb INTEGER DEFAULT 0", "fps_cap INTEGER DEFAULT 0",
-		"avg_cores REAL DEFAULT 0", "max_cores REAL DEFAULT 0", "max_mem_mb REAL DEFAULT 0"} {
+		"avg_cores REAL DEFAULT 0", "max_cores REAL DEFAULT 0", "max_mem_mb REAL DEFAULT 0",
+		"gpu_mode TEXT DEFAULT ''", "gpu_reason TEXT DEFAULT ''", "renderer TEXT DEFAULT ''", "moved TEXT DEFAULT ''", "moved_at INTEGER DEFAULT 0", "gpu_note TEXT DEFAULT ''",
+		"gpu_order TEXT DEFAULT ''", "cpu_node TEXT DEFAULT ''", "node TEXT DEFAULT ''"} {
 		name := strings.Fields(col)[0]
 		var n int
 		_ = db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('runs') WHERE name=?`, name).Scan(&n)
@@ -181,26 +192,32 @@ func tm(v int64) time.Time {
 // PutRun inserts or replaces a run.
 func (s *Store) PutRun(r Run) error {
 	_, err := s.db.Exec(`INSERT INTO runs (id,label,repo,ref,path,by,gpu,godot,status,phase,error,container,runner_url,vnc_url,created,started,ended,last_used,
-steps,errors,warnings,shots,samples,avg_fps,min_fps,max_process_ms,profile,cpus,memory_mb,fps_cap) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+steps,errors,warnings,shots,samples,avg_fps,min_fps,max_process_ms,profile,cpus,memory_mb,fps_cap,
+gpu_mode,gpu_reason,renderer,moved,moved_at,gpu_note,gpu_order,cpu_node,node) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 ON CONFLICT(id) DO UPDATE SET label=excluded.label, repo=excluded.repo, ref=excluded.ref, path=excluded.path, by=excluded.by, gpu=excluded.gpu,
 godot=excluded.godot, status=excluded.status, phase=excluded.phase, error=excluded.error, container=excluded.container,
 runner_url=excluded.runner_url, vnc_url=excluded.vnc_url, created=excluded.created, started=excluded.started, ended=excluded.ended,
-last_used=excluded.last_used, profile=excluded.profile, cpus=excluded.cpus, memory_mb=excluded.memory_mb, fps_cap=excluded.fps_cap`,
+last_used=excluded.last_used, profile=excluded.profile, cpus=excluded.cpus, memory_mb=excluded.memory_mb, fps_cap=excluded.fps_cap,
+gpu_mode=excluded.gpu_mode, gpu_reason=excluded.gpu_reason, renderer=excluded.renderer, moved=excluded.moved, moved_at=excluded.moved_at, gpu_note=excluded.gpu_note,
+gpu_order=excluded.gpu_order, cpu_node=excluded.cpu_node, node=excluded.node`,
 		r.ID, r.Label, r.Repo, r.Ref, r.Path, r.By, r.GPU, r.Godot, r.Status, r.Phase, r.Error, r.Container, r.RunnerURL, r.VNCURL,
-		ms(r.Created), ms(r.Started), ms(r.Ended), ms(r.LastUsed), r.Steps, r.Errors, r.Warnings, r.Shots, r.Samples, r.AvgFPS, r.MinFPS, r.MaxProcMS, r.Profile, r.CPUs, r.MemoryMB, r.FPSCap)
+		ms(r.Created), ms(r.Started), ms(r.Ended), ms(r.LastUsed), r.Steps, r.Errors, r.Warnings, r.Shots, r.Samples, r.AvgFPS, r.MinFPS, r.MaxProcMS, r.Profile, r.CPUs, r.MemoryMB, r.FPSCap,
+		r.GPUMode, r.GPUReason, r.Renderer, r.Moved, ms(r.MovedAt), r.GPUNote, r.GPUOrder, r.CPUNode, r.Node)
 	return err
 }
 
 const runCols = `id,label,repo,ref,path,by,gpu,godot,status,phase,error,container,runner_url,vnc_url,created,started,ended,last_used,
-steps,errors,warnings,shots,samples,avg_fps,min_fps,max_process_ms,profile,cpus,memory_mb,fps_cap,avg_cores,max_cores,max_mem_mb`
+steps,errors,warnings,shots,samples,avg_fps,min_fps,max_process_ms,profile,cpus,memory_mb,fps_cap,avg_cores,max_cores,max_mem_mb,
+gpu_mode,gpu_reason,renderer,moved,moved_at,gpu_note,gpu_order,cpu_node,node`
 
 func scanRun(sc interface{ Scan(...any) error }) (Run, error) {
 	var r Run
-	var c, st, en, lu int64
+	var c, st, en, lu, mv int64
 	err := sc.Scan(&r.ID, &r.Label, &r.Repo, &r.Ref, &r.Path, &r.By, &r.GPU, &r.Godot, &r.Status, &r.Phase, &r.Error, &r.Container,
 		&r.RunnerURL, &r.VNCURL, &c, &st, &en, &lu, &r.Steps, &r.Errors, &r.Warnings, &r.Shots, &r.Samples, &r.AvgFPS, &r.MinFPS, &r.MaxProcMS,
-		&r.Profile, &r.CPUs, &r.MemoryMB, &r.FPSCap, &r.AvgCores, &r.MaxCores, &r.MaxMemMB)
-	r.Created, r.Started, r.Ended, r.LastUsed = tm(c), tm(st), tm(en), tm(lu)
+		&r.Profile, &r.CPUs, &r.MemoryMB, &r.FPSCap, &r.AvgCores, &r.MaxCores, &r.MaxMemMB,
+		&r.GPUMode, &r.GPUReason, &r.Renderer, &r.Moved, &mv, &r.GPUNote, &r.GPUOrder, &r.CPUNode, &r.Node)
+	r.Created, r.Started, r.Ended, r.LastUsed, r.MovedAt = tm(c), tm(st), tm(en), tm(lu), tm(mv)
 	return r, err
 }
 

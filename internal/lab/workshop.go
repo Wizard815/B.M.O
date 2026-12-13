@@ -15,8 +15,6 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-
-	"github.com/wizard815/bmo/internal/store"
 )
 
 // workshopHost sends runs to Workshop as the caller "bmo": Workshop owns the
@@ -47,6 +45,58 @@ func (h *workshopHost) Auth(hd http.Header) {
 	hd.Set("Authorization", "Bearer "+h.cfg.WorkshopKey)
 }
 
+// Workshop's GPU and machine fields. They are all here, so matching them to
+// Workshop's final names is a change in this block only.
+const (
+	wsGPU      = "gpu"       // request: "auto", "none" or a choice ("mi50", "codebox/mi50")
+	wsGPUOrder = "gpu_order" // request, with "auto": the choices to try, in order
+	wsCPUNode  = "cpu_node"  // request: the machine for a CPU run ("" = Workshop's default)
+	wsGPUAuto  = "auto"
+	wsGPUNone  = "none"
+	wsGPUsPath = "/api/gpus" // GET: the GPUs and whether each is free; optional
+)
+
+// wsPick is what Workshop says it chose for a workspace. Workshop puts it
+// on the run or in the run's spec; B.M.O reads both.
+type wsPick struct {
+	GPU       string `json:"gpu"`        // the kind it got; "" (or "none") = CPU
+	GPUReason string `json:"gpu_reason"` // e.g. "auto: mi50 free (util 0%)"
+	Node      string `json:"node"`       // the machine it runs on; "" = Workshop's default
+}
+
+// wsGPUInfo is one entry of GET /api/gpus.
+type wsGPUInfo struct {
+	Kind        string  `json:"kind"`
+	Node        string  `json:"node,omitempty"`
+	Where       string  `json:"where"`
+	Free        bool    `json:"free"`
+	Why         string  `json:"why"`
+	Util        float64 `json:"util"`
+	VRAMUsedMB  float64 `json:"vram_used_mb"`
+	VRAMTotalMB float64 `json:"vram_total_mb"`
+	TempC       float64 `json:"temp_c"`
+	Runs        int     `json:"runs"`
+}
+
+type wsGPUList struct {
+	GPUs []wsGPUInfo `json:"gpus"`
+}
+
+// pick reads Workshop's choice from a run, wherever it put it.
+func (r wsRun) pick() wsPick {
+	p := r.wsPick
+	if r.Spec.GPU != "" {
+		p.GPU = r.Spec.GPU
+	}
+	p.GPUReason = firstSet(p.GPUReason, r.Spec.GPUReason)
+	p.Node = firstSet(p.Node, r.Spec.Node)
+	switch strings.ToLower(p.GPU) {
+	case wsGPUNone, wsGPUAuto, "cpu":
+		p.GPU = "" // "auto" here would mean Workshop didn't say; take it as CPU
+	}
+	return p
+}
+
 // wsRun is the part of a Workshop run B.M.O reads.
 type wsRun struct {
 	ID          string  `json:"id"`
@@ -55,6 +105,8 @@ type wsRun struct {
 	Error       string  `json:"error"`
 	CoresNow    float64 `json:"cores_now"`
 	MemoryMBNow float64 `json:"memory_mb_now"`
+	wsPick
+	Spec wsPick `json:"spec"`
 }
 
 type wsDetail struct {
@@ -103,16 +155,17 @@ func (h *workshopHost) postJSON(ctx context.Context, path string, in, out any) e
 }
 
 // request is the Workshop workspace for one run.
-func (h *workshopHost) request(r store.Run, env []string) map[string]any {
+func (h *workshopHost) request(p PlaceRequest) map[string]any {
+	r := p.Run
 	envMap := map[string]string{"BMO_WAIT_PROJECT": "1"}
-	for _, e := range env {
+	for _, e := range append(append([]string{}, p.Env...), requestEnv(p.GPU, p.Order)...) {
 		if k, v, ok := strings.Cut(e, "="); ok {
 			envMap[k] = v
 		}
 	}
-	gpu := "none"
-	if r.GPU != "" {
-		gpu = h.cfg.WorkshopGPU
+	gpu := p.GPU
+	if gpu == "" {
+		gpu = wsGPUNone
 	}
 	// Workshop ends the workspace a little after B.M.O's own time limit, in
 	// case B.M.O is down when the run should end.
@@ -121,12 +174,12 @@ func (h *workshopHost) request(r store.Run, env []string) map[string]any {
 		life = 4 * time.Hour
 	}
 	hours := math.Ceil((life+15*time.Minute).Hours()*10) / 10
-	return map[string]any{
+	req := map[string]any{
 		"title":     "B.M.O: " + r.Label + " (" + r.ID + ")",
 		"image":     h.cfg.RunnerImage,
 		"cpus":      r.CPUs,
 		"memory_mb": r.MemoryMB,
-		"gpu":       gpu,
+		wsGPU:       gpu,
 		"keep":      true,
 		"hours":     hours,
 		"minutes":   15, // for the setup: starting the runner
@@ -138,12 +191,20 @@ func (h *workshopHost) request(r store.Run, env []string) map[string]any {
 		// The runner's output goes to the container log, which Workshop keeps.
 		"setup": "bmo-runner &",
 	}
+	if gpu == wsGPUAuto && len(p.Order) > 0 {
+		req[wsGPUOrder] = p.Order
+	}
+	if p.CPUNode != "" {
+		req[wsCPUNode] = p.CPUNode
+	}
+	return req
 }
 
-func (h *workshopHost) Place(ctx context.Context, r store.Run, src string, env []string, made, phase func(string)) (Placed, error) {
+func (h *workshopHost) Place(ctx context.Context, p PlaceRequest) (Placed, error) {
+	r, src, made, phase := p.Run, p.Src, p.Made, p.Phase
 	var d wsDetail
 	phase("asking Workshop")
-	if err := h.postJSON(ctx, "/api/runs", h.request(r, env), &d); err != nil {
+	if err := h.postJSON(ctx, "/api/runs", h.request(p), &d); err != nil {
 		return Placed{}, err
 	}
 	id := d.Run.ID
@@ -171,7 +232,19 @@ func (h *workshopHost) Place(ctx context.Context, r store.Run, src string, env [
 		}
 	}
 ready:
+	pick := d.Run.pick()
+	placed := Placed{Handle: id, GPU: pick.GPU, GPUReason: pick.GPUReason, Node: pick.Node}
+	if p.Chosen != nil {
+		if err := p.Chosen(placed); err != nil {
+			return placed, err
+		}
+	}
+	// The go-ahead file also carries the settings for the GPU Workshop
+	// picked, which B.M.O only knows now; the runner reads them.
 	script := "touch /work/.bmo-go"
+	if lines := goEnv(pick.GPU); len(lines) > 0 {
+		script = "printf '%s\\n' " + shellWords(lines) + " > /work/.bmo-go"
+	}
 	if src != "" {
 		phase("copying")
 		n, err := h.upload(ctx, id, r.ID, src)
@@ -182,7 +255,7 @@ ready:
 			return Placed{}, errors.New("the project is too big to copy into Workshop")
 		}
 		// The pieces are numbered 000, 001, ... so the glob keeps their order.
-		script = "set -e; cat /work/.bmo/project.tgz.* | tar -xzf - -C /work; rm -rf /work/.bmo; touch /work/.bmo-go"
+		script = "set -e; cat /work/.bmo/project.tgz.* | tar -xzf - -C /work; rm -rf /work/.bmo; " + script
 	}
 	var res struct {
 		ExitCode int    `json:"exit_code"`
@@ -196,7 +269,8 @@ ready:
 		return Placed{}, fmt.Errorf("unpacking the project in Workshop failed (exit %d): %s", res.ExitCode, lastLines(res.Output, 6))
 	}
 	port := h.base + "/api/runs/" + url.PathEscape(id) + "/port/"
-	return Placed{Handle: id, RunnerURL: fmt.Sprintf("%s%d", port, runnerPort), VNCURL: fmt.Sprintf("%s%d", port, vncPort)}, nil
+	placed.RunnerURL, placed.VNCURL = fmt.Sprintf("%s%d", port, runnerPort), fmt.Sprintf("%s%d", port, vncPort)
+	return placed, nil
 }
 
 // upload sends the project as a .tar.gz in pieces of projectChunk, so a big
@@ -291,6 +365,36 @@ func (h *workshopHost) Sweep(ctx context.Context) {
 			h.Remove(ctx, r.ID)
 		}
 	}
+}
+
+// GPUs asks Workshop which GPUs there are and which are free. Workshops
+// without the list answer 404; then ok is false.
+func (h *workshopHost) GPUs(ctx context.Context) ([]wsGPUInfo, bool) {
+	var out wsGPUList
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err := h.call(ctx, http.MethodGet, wsGPUsPath, nil, "", &out); err != nil {
+		return nil, false
+	}
+	return out.GPUs, true
+}
+
+func firstSet(xs ...string) string {
+	for _, x := range xs {
+		if x != "" {
+			return x
+		}
+	}
+	return ""
+}
+
+// shellWords quotes each word for sh. The words come from B.M.O's own code.
+func shellWords(ws []string) string {
+	q := make([]string, len(ws))
+	for i, w := range ws {
+		q[i] = "'" + strings.ReplaceAll(w, "'", `'\''`) + "'"
+	}
+	return strings.Join(q, " ")
 }
 
 func noteSuffix(s string) string {

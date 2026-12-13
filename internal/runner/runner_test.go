@@ -175,3 +175,15 @@ func TestRunner_CapFPS(t *testing.T) {
 		t.Fatal("bad caps should be refused")
 	}
 }
+
+func TestRunner_GoEnvTakesOnlyGPUSettings(t *testing.T) {
+	p := filepath.Join(t.TempDir(), ".bmo-go")
+	_ = os.WriteFile(p, []byte("BMO_GPU_KIND=mi50\nMESA_VK_WSI_DEBUG=sw\nLD_PRELOAD=/evil.so\nnot a line\n"), 0o644)
+	got := GoEnv(p)
+	if len(got) != 2 || got["MESA_VK_WSI_DEBUG"] != "sw" || got["BMO_GPU_KIND"] != "mi50" {
+		t.Fatalf("go env %v", got)
+	}
+	if GoEnv(filepath.Join(t.TempDir(), "missing")) != nil {
+		t.Fatal("a missing file should give nothing")
+	}
+}

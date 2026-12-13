@@ -28,7 +28,7 @@ Workflow:
 2. run_project (add profiling: true to measure), then take_screenshot, get_ui_elements, simulate_input, run_script, get_debug_output, profile_project. Headless editing tools (create_scene, add_node, validate, ...) work too and change only the run's copy of the project.
 3. bmo_run_report for errors, frame rate and steps; bmo_stop_run when done. Idle runs end by themselves.
 
-projectPath is always the run's project, so leave it out. Every runtime tool takes an optional run_id; without it the call goes to your current run. Frame rates come from software rendering unless the run was started with gpu: "nvidia". To test a weaker machine, start the run with profile (laptop, low-end, potato) or cpus and memory_mb, and fps_cap to lock the frame rate. Runs are capped at the lab's default frame rate (usually 60) unless you pass fps_cap: -1. The lab shares the server with other work: if a start is refused because the server is busy or the lab's CPU budget is used up, pick a smaller profile, stop a finished run, or try again later.`
+projectPath is always the run's project, so leave it out. Every runtime tool takes an optional run_id; without it the call goes to your current run. GPU: a run starts on the CPU (software rendering). If the game keeps the CPU maxed or runs under 30 FPS, B.M.O moves it to the first free GPU by itself (same run id; the game is started again there) or says no GPU was free. gpu: "cpu" never uses a GPU; gpu: "gpu" takes the first free GPU now; gpu: "p4" or "codebox/mi50" asks for one. bmo_run_report shows the GPU, what Godot draws with (renderer) and why. Games on the Compatibility (OpenGL) renderer still draw on the CPU even on a GPU. To test a weaker machine, start the run with profile (laptop, low-end, potato) or cpus and memory_mb, and fps_cap to lock the frame rate. Runs are capped at the lab's default frame rate (usually 60) unless you pass fps_cap: -1. The lab shares the server with other work: if a start is refused because the server is busy or the lab's CPU budget is used up, pick a smaller profile, stop a finished run, or try again later.`
 
 func obj(props map[string]any, required ...string) json.RawMessage {
 	s := map[string]any{"type": "object", "properties": props}
@@ -55,7 +55,12 @@ func LabTools() []mcp.Tool {
 				"ref":   str("Branch, tag or commit to test. Default: the repo's default branch."),
 				"path":  str("Folder inside the repo that holds project.godot, when it is not at the top."),
 				"label": str("Short name shown on the dashboard, e.g. 'jump fix check'."),
-				"gpu":   map[string]any{"type": "string", "enum": []string{"", "nvidia"}, "description": "Leave empty for CPU rendering (fine for checking behaviour). \"nvidia\" renders on the NVIDIA P4 for real frame rates, when the lab has it turned on."},
+				"gpu": str("Leave empty to start on the CPU and move to the first free GPU if the game maxes the CPU or runs too slowly. " +
+					"\"cpu\": never a GPU. \"gpu\" (or \"auto\"): the first free GPU now, the CPU if none is free. " +
+					"A choice: a GPU kind (\"p4\", \"mi50\") or machine/kind (\"codebox/mi50\", \"codebox/cpu\")."),
+				"gpu_order": map[string]any{"type": "array", "items": map[string]any{"type": "string"},
+					"description": "GPU choices to try, in order, e.g. [\"p4\", \"mi50\"]. Leave out for the lab's order (BMO_GPU_ORDER)."},
+				"cpu_node": str("Machine for the CPU part of the run, e.g. \"codebox\". Leave out for the default."),
 				"profile": map[string]any{"type": "string", "enum": []string{"server", "desktop", "laptop", "low-end", "potato"},
 					"description": "Hardware limit, to see how the game copes on a weaker machine: server (default), desktop (4 cores, 8 GB), laptop (2 cores, 4 GB), low-end (1 core, 2 GB), potato (half a core, 1 GB). Limits CPU time and memory; it does not slow the graphics card."},
 				"cpus":      map[string]any{"type": "number", "description": "Exact CPU cores instead of a profile, e.g. 1.5."},
@@ -75,7 +80,7 @@ func LabTools() []mcp.Tool {
 		},
 		{
 			Name:        "bmo_run_report",
-			Description: "Summary of a run: state, hardware limits, CPU cores and memory used (average and peak), errors and warnings with their log lines, frame rate (average, lowest, slowest process time), and the tool calls made so far.",
+			Description: "Summary of a run: state, GPU (kind, renderer Godot draws with, why, and whether it moved from the CPU), hardware limits, CPU cores and memory used (average and peak), errors and warnings with their log lines, frame rate (average, lowest, slowest process time), and the tool calls made so far.",
 			InputSchema: obj(map[string]any{"run_id": runIDProp}),
 		},
 		{

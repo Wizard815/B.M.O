@@ -17,10 +17,8 @@ import (
 type Host interface {
 	// Name is "workshop" or "docker", for the dashboard and logs.
 	Name() string
-	// Place starts a run's container with the project in src ("" = the
-	// demo game). made gets the handle as soon as there is one, so a run
-	// that fails half-way is still cleaned up; phase reports progress.
-	Place(ctx context.Context, r store.Run, src string, env []string, made, phase func(string)) (Placed, error)
+	// Place starts a run's container (see PlaceRequest).
+	Place(ctx context.Context, p PlaceRequest) (Placed, error)
 	// Alive says whether the container is still up, and why not.
 	Alive(ctx context.Context, handle string) (bool, string)
 	// Usage is the container's CPU cores and memory right now.
@@ -33,11 +31,32 @@ type Host interface {
 	Auth(h http.Header)
 }
 
-// Placed is how to reach a started run.
+// PlaceRequest is one container to start for a run.
+type PlaceRequest struct {
+	Run store.Run
+	Src string // the project; "" = the demo game
+	Env []string
+	// GPU: on Workshop "" (CPU), "auto" or a choice ("mi50", "codebox/mi50");
+	// standalone "" or "nvidia". Order goes with "auto".
+	GPU     string
+	Order   []string
+	CPUNode string
+	// Made gets the handle as soon as there is one, so a run that fails
+	// half-way is still cleaned up; Phase reports progress.
+	Made, Phase func(string)
+	// Chosen, if set, sees what Workshop picked before the project is
+	// copied in; an error stops there (the handle is already Made).
+	Chosen func(Placed) error
+}
+
+// Placed is how to reach a started run, and where it landed.
 type Placed struct {
 	Handle    string // container id (Docker) or Workshop run id
 	RunnerURL string
 	VNCURL    string
+	GPU       string // GPU kind it got; "" = CPU
+	GPUReason string // Workshop's reason for the choice
+	Node      string // machine it runs on; "" = the default
 }
 
 // dockerHost runs containers on B.M.O's own Docker (standalone mode).
@@ -56,11 +75,13 @@ func newDockerHost(cfg Config, dk Docker) *dockerHost {
 func (h *dockerHost) Name() string     { return "docker" }
 func (h *dockerHost) Auth(http.Header) {}
 
-func (h *dockerHost) Place(ctx context.Context, r store.Run, src string, env []string, made, phase func(string)) (Placed, error) {
+func (h *dockerHost) Place(ctx context.Context, pr PlaceRequest) (Placed, error) {
+	r, src, made, phase := pr.Run, pr.Src, pr.Made, pr.Phase
+	env := append(append([]string{}, pr.Env...), requestEnv(pr.GPU, nil)...)
 	spec := docker.Spec{
 		Name: "bmo-run-" + r.ID, Image: h.cfg.RunnerImage, Env: env,
 		Labels: map[string]string{"bmo.run": r.ID}, Ports: []string{"7070/tcp", "6080/tcp"},
-		BindIP: h.cfg.BindIP, MemoryMB: r.MemoryMB, CPUs: r.CPUs, PidsMax: 2048, GPU: r.GPU, Network: h.cfg.Network,
+		BindIP: h.cfg.BindIP, MemoryMB: r.MemoryMB, CPUs: r.CPUs, PidsMax: 2048, GPU: pr.GPU, Network: h.cfg.Network,
 		// Runs give way: lower CPU weight than other containers, and the
 		// kernel's OOM killer picks a run before anything else.
 		CPUShares: 256, OOMScoreAdj: 500,
@@ -87,7 +108,7 @@ func (h *dockerHost) Place(ctx context.Context, r store.Run, src string, env []s
 	if err != nil || st.Ports["7070/tcp"] == "" {
 		return Placed{}, fmt.Errorf("run container has no runner port: %v", err)
 	}
-	p := Placed{Handle: id, RunnerURL: "http://" + h.cfg.RunHost + ":" + st.Ports["7070/tcp"]}
+	p := Placed{Handle: id, RunnerURL: "http://" + h.cfg.RunHost + ":" + st.Ports["7070/tcp"], GPU: pr.GPU}
 	if v := st.Ports["6080/tcp"]; v != "" {
 		p.VNCURL = "http://" + h.cfg.RunHost + ":" + v
 	}

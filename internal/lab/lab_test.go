@@ -42,7 +42,7 @@ func fakeRunner(t *testing.T) *httptest.Server {
 	})
 	mux.HandleFunc("GET /logs", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("after") == "0" {
-			_, _ = w.Write([]byte(`{"lines":[{"at":1,"src":"godot","text":"SCRIPT ERROR: oops"},{"at":1,"src":"godot","text":"MCP_ACTION_BOUNDARY 0"}],"next":2}`))
+			_, _ = w.Write([]byte(`{"lines":[{"at":1,"src":"godot","text":"SCRIPT ERROR: oops"},{"at":1,"src":"godot","text":"Vulkan 1.4.305 - Forward+ - Using Device #0: Mesa - llvmpipe (LLVM 19.1.7, 256 bits)"},{"at":1,"src":"godot","text":"MCP_ACTION_BOUNDARY 0"}],"next":2}`))
 			return
 		}
 		_, _ = w.Write([]byte(`{"lines":[],"next":2}`))

@@ -53,7 +53,7 @@ type Config struct {
 	IdleLife    time.Duration
 	MemoryMB    int64
 	CPUs        float64
-	GPU         bool     // allow gpu: "nvidia" runs
+	GPU         bool     // standalone: allow gpu: "nvidia" runs
 	RepoHosts   []string // allowed git hosts; empty = any https host
 	GitToken    string
 	GitHosts    []string // hosts GitToken is sent to
@@ -71,8 +71,14 @@ type Config struct {
 	// with its own key and limits, and B.M.O needs no Docker of its own.
 	WorkshopURL  string
 	WorkshopKey  string
-	WorkshopGPU  string // Workshop's GPU kind for gpu: "nvidia" runs (e.g. p4); "" = no GPU runs
-	MaxProjectMB int64  // biggest packed project sent to Workshop
+	MaxProjectMB int64 // biggest packed project sent to Workshop
+
+	// GPUs on Workshop: the choices in order ("p4", "codebox/mi50"); empty
+	// = CPU runs only. CPUNode is the machine for CPU runs ("" = Workshop's
+	// default). GPURule says when a CPU-first run moves to a GPU.
+	GPUOrder []string
+	CPUNode  string
+	GPURule  GPURule
 }
 
 // UseWorkshop says whether runs go to Workshop.
@@ -157,8 +163,11 @@ type StartRequest struct {
 	Ref   string `json:"ref"`
 	Path  string `json:"path"`
 	Label string `json:"label"`
-	GPU   string `json:"gpu"`
+	GPU   string `json:"gpu"` // "" CPU first, "cpu", "gpu"/"auto", or a choice ("p4", "codebox/mi50")
 	By    string `json:"by"`
+
+	GPUOrder []string `json:"gpu_order"` // overrides BMO_GPU_ORDER
+	CPUNode  string   `json:"cpu_node"`  // overrides BMO_CPU_NODE
 
 	// Weaker-hardware tests: a profile, or exact limits, and a frame cap.
 	Profile  string  `json:"profile"`
@@ -179,6 +188,9 @@ type Manager struct {
 	tools  []mcp.Tool
 
 	load func() (perCore float64, ok bool) // the server's 1-minute load per core
+
+	gpus   []wsGPUInfo // Workshop's GPU list, cached for the dashboard
+	gpusAt time.Time
 }
 
 type live struct {
@@ -189,6 +201,20 @@ type live struct {
 	pullMu  sync.Mutex // one pull at a time: the watcher and Stop both pull
 	logNext int64
 	perfNxt int64
+
+	// Launch numbers go on after a move to a GPU (guarded by pullMu).
+	launchBase, maxLaunch int
+
+	mu         sync.Mutex // guards the fields below
+	game       json.RawMessage
+	lastLaunch int
+	gameSince  time.Time // first frame of the current launch
+	lastFPS    time.Time // last frame-rate reading
+	fps        []reading
+	cores      []reading
+	moving     bool
+	escalated  bool // moved (or tried and failed): once per run
+	nextTry    time.Time
 }
 
 // NewManager makes a manager. Runs go to Workshop when cfg.WorkshopURL is
@@ -264,14 +290,9 @@ func (m *Manager) Start(req StartRequest) (store.Run, error) {
 	if err := m.CheckRepo(req.Repo); err != nil {
 		return store.Run{}, err
 	}
-	if req.GPU != "" && req.GPU != "nvidia" {
-		return store.Run{}, fmt.Errorf("gpu must be empty (CPU rendering) or \"nvidia\"")
-	}
-	if req.GPU == "nvidia" && m.cfg.UseWorkshop() && m.cfg.WorkshopGPU == "" {
-		return store.Run{}, fmt.Errorf("GPU runs are off; set BMO_WORKSHOP_GPU to Workshop's GPU kind (and give the bmo caller that GPU in Workshop)")
-	}
-	if req.GPU == "nvidia" && !m.cfg.UseWorkshop() && !m.cfg.GPU {
-		return store.Run{}, fmt.Errorf("GPU runs are off; set BMO_GPU=nvidia once the NVIDIA runtime is set up for the sidecar")
+	mode, order, cpuNode, err := m.resolveGPU(req)
+	if err != nil {
+		return store.Run{}, err
 	}
 	if strings.Contains(req.Ref, "..") || strings.HasPrefix(req.Ref, "-") {
 		return store.Run{}, fmt.Errorf("ref %q is not a branch, tag or commit name", req.Ref)
@@ -312,7 +333,8 @@ func (m *Manager) Start(req StartRequest) (store.Run, error) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	r := store.Run{
-		ID: newID(), Label: req.Label, Repo: req.Repo, Ref: req.Ref, Path: req.Path, By: req.By, GPU: req.GPU,
+		ID: newID(), Label: req.Label, Repo: req.Repo, Ref: req.Ref, Path: req.Path, By: req.By,
+		GPUMode: mode, GPUOrder: strings.Join(order, ","), CPUNode: cpuNode,
 		Godot: m.cfg.GodotLabel, Status: "queued", Created: time.Now(), LastUsed: time.Now(),
 		Profile: profile, CPUs: cpus, MemoryMB: memMB, FPSCap: fps,
 	}
@@ -418,32 +440,39 @@ func (m *Manager) launch(ctx context.Context, r store.Run, l *live) {
 	var src string
 	if r.Repo != "" {
 		m.update(r.ID, func(x *store.Run) { x.Phase = "cloning" })
-		src = filepath.Join(m.runDir(r.ID), "src")
+		src = m.srcDir(r.ID)
 		if err := m.clone(ctx, r.Repo, r.Ref, src); err != nil {
 			fail(err)
 			return
 		}
 	}
 
-	env := []string{"BMO_RUN=" + r.ID}
-	if r.Path != "" {
-		env = append(env, "BMO_PROJECT_SUBDIR="+r.Path)
-	}
-	if r.FPSCap > 0 {
-		env = append(env, fmt.Sprintf("BMO_MAX_FPS=%d", r.FPSCap))
-	}
 	made := func(h string) { m.update(r.ID, func(x *store.Run) { x.Container = h }) }
 	phase := func(p string) { m.update(r.ID, func(x *store.Run) { x.Phase = p }) }
-	p, err := m.host.Place(ctx, r, src, env, made, phase)
-	if src != "" {
+	ask := m.askGPU(r.GPUMode)
+	pr := PlaceRequest{Run: r, Src: src, Env: runEnv(r), GPU: ask, CPUNode: r.CPUNode, Made: made, Phase: phase}
+	if ask == wsGPUAuto {
+		pr.Order = splitList(r.GPUOrder)
+	}
+	p, err := m.host.Place(ctx, pr)
+	if src != "" && !m.keepSrc(r) {
 		_ = os.RemoveAll(src)
 	}
 	if err != nil {
 		fail(err)
 		return
 	}
+	if p.GPU == "" && ask != "" && ask != wsGPUAuto {
+		// A fixed choice: Workshop gave it or refused.
+		node, kind, _ := strings.Cut(ask, "/")
+		if kind == "" {
+			node, kind = "", ask
+		}
+		p.GPU, p.Node = kind, firstSet(p.Node, node)
+	}
 	r = m.update(r.ID, func(x *store.Run) {
 		x.Container, x.RunnerURL, x.VNCURL, x.Phase = p.Handle, p.RunnerURL, p.VNCURL, "booting"
+		x.GPU, x.GPUReason, x.Node = p.GPU, p.GPUReason, p.Node
 	})
 	go m.watch(ctx, r.ID, l)
 
@@ -647,6 +676,7 @@ func (m *Manager) watch(ctx context.Context, id string, l *live) {
 		now := time.Now()
 		if now.Unix()%2 == 0 && r.Container != "" && r.Status == "running" {
 			m.sample(ctx, r, l)
+			m.checkEscalate(ctx, r, l)
 		}
 		switch {
 		case m.cfg.MaxLife > 0 && now.Sub(r.Started) > m.cfg.MaxLife:
@@ -666,11 +696,20 @@ func (m *Manager) watch(ctx context.Context, id string, l *live) {
 }
 
 func (m *Manager) pull(ctx context.Context, r store.Run, l *live) {
+	l.pullMu.Lock()
+	defer l.pullMu.Unlock()
+	// Read the run again: it may have moved to a GPU meanwhile.
+	if x, err := m.db.GetRun(r.ID); err == nil {
+		r = x
+	}
+	m.pullLocked(ctx, r, l)
+}
+
+// pullLocked is pull with l.pullMu held.
+func (m *Manager) pullLocked(ctx context.Context, r store.Run, l *live) {
 	if r.RunnerURL == "" {
 		return
 	}
-	l.pullMu.Lock()
-	defer l.pullMu.Unlock()
 	var lg struct {
 		Lines []struct {
 			At   int64  `json:"at"`
@@ -681,11 +720,24 @@ func (m *Manager) pull(ctx context.Context, r store.Run, l *live) {
 	}
 	if err := m.getJSON(ctx, fmt.Sprintf("%s/logs?after=%d", r.RunnerURL, l.logNext), &lg); err == nil {
 		lines := make([]store.LogLine, 0, len(lg.Lines))
+		renderer := ""
 		for _, x := range lg.Lines {
 			if strings.HasPrefix(x.Text, "MCP_ACTION_BOUNDARY") || strings.HasPrefix(x.Text, "MCP_COMPILE_") {
 				continue
 			}
-			lines = append(lines, store.LogLine{At: time.UnixMilli(x.At), Src: x.Src, Text: ansi.ReplaceAllString(x.Text, "")})
+			text := ansi.ReplaceAllString(x.Text, "")
+			if x.Src == "godot" {
+				if rn, ok := parseRenderer(text); ok {
+					renderer = rn
+				}
+			}
+			lines = append(lines, store.LogLine{At: time.UnixMilli(x.At), Src: x.Src, Text: text})
+		}
+		if renderer != "" && renderer != r.Renderer {
+			m.update(r.ID, func(x *store.Run) { x.Renderer = renderer })
+			if isCompat(renderer) && r.GPU == "" && r.GPUMode == "" {
+				lines = append(lines, store.LogLine{At: time.Now(), Src: "bmo", Level: "info", Text: compatHint})
+			}
 		}
 		if m.db.AddLogs(r.ID, lines) == nil {
 			l.logNext = lg.Next
@@ -696,8 +748,13 @@ func (m *Manager) pull(ctx context.Context, r store.Run, l *live) {
 		Next    int64          `json:"next"`
 	}
 	if err := m.getJSON(ctx, fmt.Sprintf("%s/perf?after=%d", r.RunnerURL, l.perfNxt), &pf); err == nil {
+		for i := range pf.Samples {
+			pf.Samples[i].Launch += l.launchBase
+			l.maxLaunch = max(l.maxLaunch, pf.Samples[i].Launch)
+		}
 		if m.db.AddSamples(r.ID, pf.Samples) == nil {
 			l.perfNxt = pf.Next
+			l.addFPS(time.Now(), pf.Samples, m.cfg.GPURule.Window)
 		}
 	}
 }
@@ -709,6 +766,32 @@ func (m *Manager) sample(ctx context.Context, r store.Run, l *live) {
 		return
 	}
 	_ = m.db.AddUsage(r.ID, store.Usage{At: time.Now().UnixMilli(), Cores: cores, MemMB: mem})
+	now := time.Now()
+	l.mu.Lock()
+	l.cores = append(trim(l.cores, now, 2*m.cfg.GPURule.Window), reading{now, cores})
+	l.mu.Unlock()
+}
+
+// addFPS keeps the frame rates B.M.O got just now, and when the game started.
+func (l *live) addFPS(now time.Time, samples []store.Sample, window time.Duration) {
+	if len(samples) == 0 {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	prev := l.lastLaunch
+	for _, s := range samples {
+		// A new launch, or the first frames after a quiet spell: the game
+		// (re)started, so the settle time starts again.
+		if l.gameSince.IsZero() || s.Launch != prev || now.Sub(l.lastFPS) > 5*time.Second {
+			l.gameSince = now
+		}
+		prev = s.Launch
+		l.lastFPS = now
+		l.fps = append(l.fps, reading{now, s.FPS})
+	}
+	l.lastLaunch = prev
+	l.fps = trim(l.fps, now, 2*window)
 }
 
 // ansi matches terminal colour codes, which Godot's import prints.
@@ -747,6 +830,7 @@ func (m *Manager) finish(id, reason string) store.Run {
 	if r.Container != "" {
 		m.host.Remove(ctx, r.Container)
 	}
+	removeSrc(m, id)
 	r = m.update(id, func(x *store.Run) {
 		if x.Status != "failed" {
 			x.Status = "done"
@@ -829,28 +913,41 @@ func (m *Manager) Call(ctx context.Context, id, tool string, args json.RawMessag
 	if l == nil {
 		return nil, fmt.Errorf("run %s has ended", id)
 	}
+	return m.callRunner(ctx, id, l, by, tool, args)
+}
+
+// callRunner sends one tool call to the run's runner and records it.
+func (m *Manager) callRunner(ctx context.Context, id string, l *live, by, tool string, args json.RawMessage) (json.RawMessage, error) {
 	body, _ := json.Marshal(map[string]any{"name": tool, "arguments": args})
 	started := time.Now()
+	l.calls.Lock()
+	// The runner's address is read under the lock: a move to a GPU swaps it.
+	r, err := m.db.GetRun(id)
+	if err != nil {
+		l.calls.Unlock()
+		return nil, fmt.Errorf("no run %s", id)
+	}
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, r.RunnerURL+"/call", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	m.host.Auth(req.Header)
-	l.calls.Lock()
 	resp, err := m.client.Do(req)
-	l.calls.Unlock()
 	if err != nil {
+		l.calls.Unlock()
 		m.record(r.ID, by, tool, args, nil, time.Since(started), err)
 		return nil, fmt.Errorf("run %s did not answer: %w", id, err)
 	}
-	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+	resp.Body.Close()
+	l.calls.Unlock()
 	if err != nil {
 		return nil, err
 	}
-	m.record(r.ID, by, tool, args, raw, time.Since(started), nil)
+	ok := m.record(r.ID, by, tool, args, raw, time.Since(started), nil)
+	l.trackGame(tool, args, ok)
 	return raw, nil
 }
 
-func (m *Manager) record(id, by, tool string, args, raw json.RawMessage, took time.Duration, callErr error) {
+func (m *Manager) record(id, by, tool string, args, raw json.RawMessage, took time.Duration, callErr error) bool {
 	st := store.Step{RunID: id, At: time.Now(), By: by, Tool: tool, Args: clip(string(args), 2000), MS: took.Milliseconds()}
 	if callErr != nil {
 		st.Summary = callErr.Error()
@@ -876,6 +973,7 @@ func (m *Manager) record(id, by, tool string, args, raw json.RawMessage, took ti
 	if _, err := m.db.AddStep(st); err != nil {
 		log.Printf("record step: %v", err)
 	}
+	return st.OK
 }
 
 func (m *Manager) saveShot(id, b64 string) int {

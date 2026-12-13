@@ -90,6 +90,19 @@ func main() {
 		TotalMemoryMB: int64(envInt("BMO_TOTAL_MEMORY_MB", 8192)),
 		BusyLoad:      envFloat("BMO_BUSY_LOAD", 0.8),
 		FPSCap:        envInt("BMO_FPS_CAP", 60),
+
+		Backend:     env("BMO_BACKEND", "docker"),
+		WorkshopURL: env("BMO_WORKSHOP_URL", ""),
+		WorkshopKey: env("BMO_WORKSHOP_KEY", ""),
+	}
+	switch cfg.Backend {
+	case "docker":
+	case "workshop":
+		if cfg.WorkshopURL == "" || cfg.WorkshopKey == "" {
+			log.Fatal("BMO_BACKEND=workshop needs BMO_WORKSHOP_URL (like http://workshop:8175) and BMO_WORKSHOP_KEY (the key Workshop has as WORKSHOP_KEY_BMO)")
+		}
+	default:
+		log.Fatalf("BMO_BACKEND is %q; use docker (B.M.O's own Docker) or workshop", cfg.Backend)
 	}
 	if cfg.Token == "" && !cfg.Open {
 		log.Fatal("set BMO_TOKEN (a long random string). Agents send it as a Bearer token and you log in to the dashboard with it. BMO_OPEN=1 runs with no login, for a local demo only.")
@@ -108,21 +121,26 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	dk, err := docker.New(cfg.DockerHost)
-	if err != nil {
-		log.Fatal(err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	for i := 0; ; i++ {
-		if err := dk.Ping(ctx); err == nil {
-			break
-		} else if i == 19 {
-			log.Printf("Docker at %s is not answering (%v); runs will fail until it does", cfg.DockerHost, err)
-			break
+	// With the Workshop backend B.M.O's own Docker isn't used.
+	var dk lab.Docker
+	if cfg.Backend == "docker" {
+		c, err := docker.New(cfg.DockerHost)
+		if err != nil {
+			log.Fatal(err)
 		}
-		time.Sleep(time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		for i := 0; ; i++ {
+			if err := c.Ping(ctx); err == nil {
+				break
+			} else if i == 19 {
+				log.Printf("Docker at %s is not answering (%v); runs will fail until it does", cfg.DockerHost, err)
+				break
+			}
+			time.Sleep(time.Second)
+		}
+		cancel()
+		dk = c
 	}
-	cancel()
 
 	m := lab.NewManager(cfg, db, dk)
 	rctx, rcancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -132,7 +150,11 @@ func main() {
 	srv := &http.Server{Addr: cfg.Addr, Handler: web.Handler(), ReadHeaderTimeout: 10 * time.Second}
 
 	go func() {
-		log.Printf("B.M.O on %s (dashboard %s, MCP %s/mcp, runner image %s)", cfg.Addr, cfg.PublicURL, strings.TrimRight(cfg.PublicURL, "/"), cfg.RunnerImage)
+		where := "its own Docker"
+		if cfg.Backend == "workshop" {
+			where = "Workshop at " + cfg.WorkshopURL
+		}
+		log.Printf("B.M.O on %s (dashboard %s, MCP %s/mcp, runner image %s, runs on %s)", cfg.Addr, cfg.PublicURL, strings.TrimRight(cfg.PublicURL, "/"), cfg.RunnerImage, where)
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			log.Fatal(err)
 		}

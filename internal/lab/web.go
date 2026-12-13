@@ -244,13 +244,16 @@ func (w *Web) vnc(rw http.ResponseWriter, r *http.Request) {
 	p := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(u)
-			pr.Out.URL.Path = strings.TrimPrefix(pr.In.URL.Path, prefix)
-			if pr.Out.URL.Path == "" {
-				pr.Out.URL.Path = "/"
+			rest := strings.TrimPrefix(pr.In.URL.Path, prefix)
+			if rest == "" {
+				rest = "/"
 			}
+			// Through Workshop the live view sits under the run's port path.
+			pr.Out.URL.Path = strings.TrimRight(u.Path, "/") + rest
 			pr.Out.URL.RawPath = ""
 			pr.Out.Header.Del("Cookie")
 			pr.Out.Header.Del("Authorization")
+			w.M.authRunner(pr.Out)
 		},
 	}
 	p.ServeHTTP(rw, r)

@@ -3,6 +3,10 @@
 # the lab, both as the unprivileged user rootless (uid 1000). If either stops,
 # the other is stopped and the container exits, so Docker restarts both.
 set -u
+# Runs on Workshop: no Docker of its own is needed, only the lab.
+if [ "${BMO_BACKEND:-docker}" = workshop ]; then
+  exec /usr/local/bin/bmo "$@"
+fi
 dockerd-entrypoint.sh --host="unix://$XDG_RUNTIME_DIR/docker.sock" &
 docker_pid=$!
 trap 'kill -TERM "$docker_pid" ${lab_pid:+"$lab_pid"} 2>/dev/null' TERM INT

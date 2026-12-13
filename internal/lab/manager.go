@@ -66,6 +66,12 @@ type Config struct {
 	TotalMemoryMB int64   // memory all live runs may share; 0 = no budget
 	BusyLoad      float64 // no new runs while the server's load per core is above this; 0 = off
 	FPSCap        int     // frame-rate cap for runs that do not set fps_cap; 0 = none
+
+	// Workshop backend (BMO_BACKEND=workshop): runs are Workshop workspaces
+	// instead of containers in B.M.O's own Docker.
+	Backend     string // "docker" (default) or "workshop"
+	WorkshopURL string
+	WorkshopKey string
 }
 
 // Profile is a named hardware limit for weaker-machine tests.
@@ -164,6 +170,8 @@ type Manager struct {
 	dk     Docker
 	client *http.Client
 
+	ws *workshopClient // nil = runs go to B.M.O's own Docker
+
 	mu     sync.Mutex
 	active map[string]*live
 	tools  []mcp.Tool
@@ -185,6 +193,9 @@ type live struct {
 // NewManager makes a manager and clears runs left from a previous start.
 func NewManager(cfg Config, db *store.Store, dk Docker) *Manager {
 	m := &Manager{cfg: cfg, db: db, dk: dk, active: map[string]*live{}, client: &http.Client{Timeout: 150 * time.Second}, load: hostLoad}
+	if cfg.Backend == "workshop" {
+		m.ws = newWorkshopClient(cfg.WorkshopURL, cfg.WorkshopKey)
+	}
 	m.tools = defaultTools()
 	var saved []mcp.Tool
 	if ok, _ := db.GetKV("runtime_tools", &saved); ok && len(saved) > 0 {
@@ -198,9 +209,11 @@ func NewManager(cfg Config, db *store.Store, dk Docker) *Manager {
 func (m *Manager) Recover(ctx context.Context) {
 	// Any run container still around belongs to a run that can no longer
 	// report back, so it goes.
-	if ids, err := m.dk.ListByLabel(ctx, "bmo.run", ""); err == nil {
-		for _, id := range ids {
-			_ = m.dk.Remove(ctx, id)
+	if m.dk != nil {
+		if ids, err := m.dk.ListByLabel(ctx, "bmo.run", ""); err == nil {
+			for _, id := range ids {
+				_ = m.dk.Remove(ctx, id)
+			}
 		}
 	}
 	runs, _ := m.db.ListRuns(1000)
@@ -208,9 +221,7 @@ func (m *Manager) Recover(ctx context.Context) {
 		if !r.Active() {
 			continue
 		}
-		if r.Container != "" {
-			_ = m.dk.Remove(ctx, r.Container)
-		}
+		m.dropContainer(ctx, r.Container)
 		r.Status, r.Error, r.Ended = "failed", "B.M.O restarted while this run was live", time.Now()
 		_ = m.db.PutRun(r)
 	}
@@ -256,6 +267,9 @@ func (m *Manager) Start(req StartRequest) (store.Run, error) {
 	}
 	if req.GPU != "" && req.GPU != "nvidia" {
 		return store.Run{}, fmt.Errorf("gpu must be empty (CPU rendering) or \"nvidia\"")
+	}
+	if req.GPU == "nvidia" && m.ws != nil {
+		return store.Run{}, fmt.Errorf("GPU runs aren't sent to Workshop yet; they need BMO_BACKEND=docker and BMO_GPU=nvidia")
 	}
 	if req.GPU == "nvidia" && !m.cfg.GPU {
 		return store.Run{}, fmt.Errorf("GPU runs are off; set BMO_GPU=nvidia once the NVIDIA runtime is set up for the sidecar")
@@ -409,54 +423,21 @@ func (m *Manager) launch(ctx context.Context, r store.Run, l *live) {
 		}
 	}
 
-	env := []string{"BMO_RUN=" + r.ID}
-	if r.Path != "" {
-		env = append(env, "BMO_PROJECT_SUBDIR="+r.Path)
+	var runnerURL, vncURL string
+	var err error
+	if m.ws != nil {
+		runnerURL, vncURL, err = m.startWorkshop(ctx, r, src)
+	} else {
+		runnerURL, vncURL, err = m.startDocker(ctx, r, src)
 	}
-	if r.FPSCap > 0 {
-		env = append(env, fmt.Sprintf("BMO_MAX_FPS=%d", r.FPSCap))
-	}
-	spec := docker.Spec{
-		Name: "bmo-run-" + r.ID, Image: m.cfg.RunnerImage, Env: env,
-		Labels: map[string]string{"bmo.run": r.ID}, Ports: []string{"7070/tcp", "6080/tcp"},
-		BindIP: m.cfg.BindIP, MemoryMB: r.MemoryMB, CPUs: r.CPUs, PidsMax: 2048, GPU: r.GPU, Network: m.cfg.Network,
-		// Runs give way: lower CPU weight than other containers, and the
-		// kernel's OOM killer picks a run before anything else.
-		CPUShares: 256, OOMScoreAdj: 500,
-	}
-	id, err := m.dk.Create(ctx, spec)
 	if err != nil {
-		fail(fmt.Errorf("create run container from %s: %w", m.cfg.RunnerImage, err))
-		return
-	}
-	m.update(r.ID, func(x *store.Run) { x.Container = id })
-	if src != "" {
-		m.update(r.ID, func(x *store.Run) { x.Phase = "copying" })
-		var buf bytes.Buffer
-		if err := tarDir(src, "project", &buf); err != nil {
+		if ctx.Err() == nil {
 			fail(err)
-			return
 		}
-		if err := m.dk.PutArchive(ctx, id, "/work", &buf); err != nil {
-			fail(fmt.Errorf("copy project into run: %w", err))
-			return
-		}
-		_ = os.RemoveAll(src)
-	}
-	if err := m.dk.Start(ctx, id); err != nil {
-		fail(fmt.Errorf("start run container: %w", err))
-		return
-	}
-	st, err := m.dk.Inspect(ctx, id)
-	if err != nil || st.Ports["7070/tcp"] == "" {
-		fail(fmt.Errorf("run container has no runner port: %v", err))
 		return
 	}
 	r = m.update(r.ID, func(x *store.Run) {
-		x.RunnerURL = "http://" + m.cfg.RunHost + ":" + st.Ports["7070/tcp"]
-		if p := st.Ports["6080/tcp"]; p != "" {
-			x.VNCURL = "http://" + m.cfg.RunHost + ":" + p
-		}
+		x.RunnerURL, x.VNCURL = runnerURL, vncURL
 		x.Phase = "booting"
 	})
 	go m.watch(ctx, r.ID, l)
@@ -488,6 +469,55 @@ func (m *Manager) launch(ctx context.Context, r store.Run, l *live) {
 		}
 	}
 	fail(errors.New("the runner was not ready after 15 minutes"))
+}
+
+// startDocker starts the run in B.M.O's own Docker and returns where its
+// runner API and live view answer.
+func (m *Manager) startDocker(ctx context.Context, r store.Run, src string) (string, string, error) {
+	env := []string{"BMO_RUN=" + r.ID}
+	if r.Path != "" {
+		env = append(env, "BMO_PROJECT_SUBDIR="+r.Path)
+	}
+	if r.FPSCap > 0 {
+		env = append(env, fmt.Sprintf("BMO_MAX_FPS=%d", r.FPSCap))
+	}
+	spec := docker.Spec{
+		Name: "bmo-run-" + r.ID, Image: m.cfg.RunnerImage, Env: env,
+		Labels: map[string]string{"bmo.run": r.ID}, Ports: []string{"7070/tcp", "6080/tcp"},
+		BindIP: m.cfg.BindIP, MemoryMB: r.MemoryMB, CPUs: r.CPUs, PidsMax: 2048, GPU: r.GPU, Network: m.cfg.Network,
+		// Runs give way: lower CPU weight than other containers, and the
+		// kernel's OOM killer picks a run before anything else.
+		CPUShares: 256, OOMScoreAdj: 500,
+	}
+	id, err := m.dk.Create(ctx, spec)
+	if err != nil {
+		return "", "", fmt.Errorf("create run container from %s: %w", m.cfg.RunnerImage, err)
+	}
+	m.update(r.ID, func(x *store.Run) { x.Container = id })
+	if src != "" {
+		m.update(r.ID, func(x *store.Run) { x.Phase = "copying" })
+		var buf bytes.Buffer
+		if err := tarDir(src, "project", &buf); err != nil {
+			return "", "", err
+		}
+		if err := m.dk.PutArchive(ctx, id, "/work", &buf); err != nil {
+			return "", "", fmt.Errorf("copy project into run: %w", err)
+		}
+		_ = os.RemoveAll(src)
+	}
+	if err := m.dk.Start(ctx, id); err != nil {
+		return "", "", fmt.Errorf("start run container: %w", err)
+	}
+	st, err := m.dk.Inspect(ctx, id)
+	if err != nil || st.Ports["7070/tcp"] == "" {
+		return "", "", fmt.Errorf("run container has no runner port: %v", err)
+	}
+	runnerURL := "http://" + m.cfg.RunHost + ":" + st.Ports["7070/tcp"]
+	vncURL := ""
+	if p := st.Ports["6080/tcp"]; p != "" {
+		vncURL = "http://" + m.cfg.RunHost + ":" + p
+	}
+	return runnerURL, vncURL, nil
 }
 
 func (m *Manager) refreshTools(ctx context.Context, runnerURL string) {
@@ -630,6 +660,7 @@ func (m *Manager) getJSON(ctx context.Context, u string, out any) error {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	m.authRunner(req)
 	resp, err := m.client.Do(req)
 	if err != nil {
 		return err
@@ -658,7 +689,11 @@ func (m *Manager) watch(ctx context.Context, id string, l *live) {
 		}
 		m.pull(ctx, r, l)
 		now := time.Now()
-		if now.Unix()%2 == 0 && r.Container != "" && r.Status == "running" {
+		if m.ws != nil && strings.HasPrefix(r.Container, workshopPrefix) {
+			if now.Unix()%2 == 0 {
+				m.checkWorkshop(ctx, r)
+			}
+		} else if now.Unix()%2 == 0 && r.Container != "" && r.Status == "running" {
 			m.sample(ctx, r, l)
 		}
 		switch {
@@ -669,7 +704,7 @@ func (m *Manager) watch(ctx context.Context, id string, l *live) {
 			go m.Stop(id, fmt.Sprintf("ended after %s with no tool calls (BMO_IDLE_LIFE)", m.cfg.IdleLife))
 			return
 		}
-		if now.Unix()%5 == 0 && r.Container != "" {
+		if now.Unix()%5 == 0 && r.Container != "" && !strings.HasPrefix(r.Container, workshopPrefix) {
 			if st, err := m.dk.Inspect(ctx, r.Container); err == nil && !st.Running {
 				go m.Stop(id, fmt.Sprintf("the run container exited (code %d)", st.ExitCode))
 				return
@@ -762,10 +797,7 @@ func (m *Manager) finish(id, reason string) store.Run {
 	r, _ := m.db.GetRun(id)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if r.Container != "" {
-		_ = m.dk.Stop(ctx, r.Container, 3*time.Second)
-		_ = m.dk.Remove(ctx, r.Container)
-	}
+	m.dropContainer(ctx, r.Container)
 	r = m.update(id, func(x *store.Run) {
 		if x.Status != "failed" {
 			x.Status = "done"
@@ -777,6 +809,20 @@ func (m *Manager) finish(id, reason string) store.Run {
 	})
 	m.prune()
 	return r
+}
+
+// dropContainer ends a run's container, or closes its Workshop workspace.
+func (m *Manager) dropContainer(ctx context.Context, c string) {
+	switch {
+	case c == "":
+	case strings.HasPrefix(c, workshopPrefix):
+		if m.ws != nil {
+			_ = m.ws.cancel(ctx, strings.TrimPrefix(c, workshopPrefix))
+		}
+	case m.dk != nil:
+		_ = m.dk.Stop(ctx, c, 3*time.Second)
+		_ = m.dk.Remove(ctx, c)
+	}
 }
 
 // prune deletes screenshot folders of old finished runs beyond Keep.
@@ -852,6 +898,7 @@ func (m *Manager) Call(ctx context.Context, id, tool string, args json.RawMessag
 	started := time.Now()
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, r.RunnerURL+"/call", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
+	m.authRunner(req)
 	l.calls.Lock()
 	resp, err := m.client.Do(req)
 	l.calls.Unlock()

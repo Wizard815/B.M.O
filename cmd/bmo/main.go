@@ -76,6 +76,7 @@ func main() {
 		MaxRuns:     envInt("BMO_MAX_RUNS", 3),
 		MaxLife:     envDur("BMO_MAX_LIFE", 60*time.Minute),
 		IdleLife:    envDur("BMO_IDLE_LIFE", 15*time.Minute),
+		DieFast:     envDur("BMO_DIE_FAST", 15*time.Second),
 		MemoryMB:    int64(envInt("BMO_RUN_MEMORY_MB", 4096)),
 		CPUs:        cpus,
 		GPU:         env("BMO_GPU", "") == "nvidia",

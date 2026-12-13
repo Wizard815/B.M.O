@@ -32,8 +32,15 @@ func fakeRunner(t *testing.T) *httptest.Server {
 		_, _ = w.Write([]byte(`{"tools":[{"name":"run_project","description":"run","inputSchema":{"type":"object","properties":{"projectPath":{"type":"string"},"profiling":{"type":"boolean"}},"required":["projectPath"]}},{"name":"take_screenshot","description":"shot","inputSchema":{"type":"object","properties":{}}}]}`))
 	})
 	mux.HandleFunc("POST /call", func(w http.ResponseWriter, r *http.Request) {
-		var req struct{ Name string }
+		var req struct {
+			Name      string
+			Arguments json.RawMessage
+		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.Name == "run_script" {
+			_ = json.NewEncoder(w).Encode(fakeBot(req.Arguments))
+			return
+		}
 		res := mcp.TextResult(`{"ok":true}`)
 		if req.Name == "take_screenshot" {
 			res.Content = append(res.Content, mcp.Content{Type: "image", Data: png, MimeType: "image/png"})

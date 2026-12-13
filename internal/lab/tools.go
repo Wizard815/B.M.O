@@ -3,6 +3,7 @@ package lab
 import (
 	_ "embed"
 	"encoding/json"
+	"strings"
 
 	"github.com/wizard815/bmo/internal/mcp"
 	"github.com/wizard815/bmo/internal/runner"
@@ -28,7 +29,44 @@ Workflow:
 2. run_project (add profiling: true to measure), then take_screenshot, get_ui_elements, simulate_input, run_script, get_debug_output, profile_project. Headless editing tools (create_scene, add_node, validate, ...) work too and change only the run's copy of the project.
 3. bmo_run_report for errors, frame rate and steps; bmo_stop_run when done. Idle runs end by themselves.
 
+Playtesting: bmo_playtest runs B.M.O's playtest bot (level basic: start the game, press every button, mash keys; todo: a to-do list of steps; advanced: basic plus animation, picture, text, movement and health checks and the game's own bmo/playtest.gd). Then play the game yourself like a first-time player and file what a playtester would say with bmo_note: cramped spots, things that look bad, dying too fast, glitches, buttons or controls that don't work, broken animations (hands, rigs), numbers that don't add up (health, damage), lag. bmo_feedback lists every note on the run. The playtest prompt has the full brief.
+
 projectPath is always the run's project, so leave it out. Every runtime tool takes an optional run_id; without it the call goes to your current run. Frame rates come from software rendering unless the run was started with gpu: "nvidia". To test a weaker machine, start the run with profile (laptop, low-end, potato) or cpus and memory_mb, and fps_cap to lock the frame rate. Runs are capped at the lab's default frame rate (usually 60) unless you pass fps_cap: -1. The lab shares the server with other work: if a start is refused because the server is busy or the lab's CPU budget is used up, pick a smaller profile, stop a finished run, or try again later.`
+
+func kindList() []string {
+	out := make([]string, len(NoteKinds))
+	for i, k := range NoteKinds {
+		out[i] = k.Name
+	}
+	return out
+}
+
+// PlaytestPrompt is the brief for an agent playing the game as a tester.
+func PlaytestPrompt(goals string) string {
+	b := `You are playtesting a Godot game in B.M.O, like a first-time player who reports what felt wrong.
+
+1. If you have no run yet, call bmo_start_run (repo and ref, or nothing for the demo game).
+2. Call bmo_playtest with level "advanced". It restarts the game, presses every button, mashes keys, and checks animations, pictures, text, movement and health. Read what it found with bmo_feedback.
+3. Now play it yourself: take_screenshot, get_ui_elements, simulate_input (keys, clicks, holds), and run_script to read game state. Try to reach the goals below. Take a screenshot whenever something looks off.
+4. For every problem, call bmo_note once, in a playtester's words, with where it happened:
+   - cramped: no room to move, the camera or walls box you in
+   - looks_bad: ugly, unreadable, overlapping, missing pictures, cut-off text
+   - too_hard: died too fast, unfair hits, no time to react
+   - glitch: stuck, clipping into walls, falling through the floor, flicker
+   - control: a button or key that does nothing, or the wrong thing
+   - animation: an animation that doesn't play or looks broken (hands, arms, rigs)
+   - numbers: health, damage, ammo or score that doesn't add up (say the numbers you saw)
+   - slow: lag or stutter in a spot (bmo_run_report has the frame rate)
+   - crash: errors or the game closing (get_debug_output has the log)
+   Don't file the same thing twice; check bmo_feedback first.
+5. Finish with a short summary for the developer: the worst three problems first, then what felt good. Then bmo_stop_run.`
+	if strings.TrimSpace(goals) != "" {
+		b += "\n\nGoals for this playtest:\n" + strings.TrimSpace(goals)
+	} else {
+		b += "\n\nGoals for this playtest: play the first few minutes like a new player would, and try every menu and button."
+	}
+	return b
+}
 
 func obj(props map[string]any, required ...string) json.RawMessage {
 	s := map[string]any{"type": "object", "properties": props}
@@ -76,6 +114,40 @@ func LabTools() []mcp.Tool {
 		{
 			Name:        "bmo_run_report",
 			Description: "Summary of a run: state, hardware limits, CPU cores and memory used (average and peak), errors and warnings with their log lines, frame rate (average, lowest, slowest process time), and the tool calls made so far.",
+			InputSchema: obj(map[string]any{"run_id": runIDProp}),
+		},
+		{
+			Name: "bmo_playtest",
+			Description: "Playtest the run with B.M.O's bot and file what it finds as notes (see bmo_feedback). Levels: basic (restart the game, look at the first screen, press every button, mash keys and clicks for seconds, watch for errors, crashes, deaths and frame-rate drops); " +
+				"todo (run a to-do list, one step a line: " + todoHelp + "); advanced (basic plus broken animation tracks such as missing hand bones, missing pictures and meshes, cut-off or off-screen text, overlapping buttons, a walking test for cramped spots, health out of bounds, and the game's own res://bmo/playtest.gd or script). " +
+				"Waits up to about 50 s; if it is still going, bmo_feedback shows its progress. Then play the game yourself and add your own notes with bmo_note.",
+			InputSchema: obj(map[string]any{
+				"run_id":    runIDProp,
+				"level":     map[string]any{"type": "string", "enum": PlaytestLevels, "description": "basic (default), todo or advanced."},
+				"seconds":   map[string]any{"type": "integer", "description": "How long to mash buttons, 3 to 120. Default 20."},
+				"todo":      str("For level todo: the steps, one a line, e.g. \"click Start\\nhold Right 2\\nsee Level 1\\ncheck Player:health == 100\"."),
+				"script":    str("For level advanced: a GDScript playtest, extends RefCounted with func play(bot). bot has hold, press, click, click_at, type_text, wait, see, node, player, fps, expect(ok, kind, text) and note(kind, text). Default: the game's res://bmo/playtest.gd, if it has one."),
+				"player":    str("The player node (path or name), when it isn't in the \"player\" group and isn't a CharacterBody."),
+				"scene":     str("Scene to start, e.g. levels/level1.tscn. Default: the main scene."),
+				"keep_game": map[string]any{"type": "boolean", "description": "Don't restart the game first, e.g. to run a to-do list from where you left it."},
+			}),
+		},
+		{
+			Name: "bmo_note",
+			Description: "File one piece of playtester feedback on the run, the way a person testing the game would say it: where it happened and what was wrong. " +
+				"Kinds: " + kindNames() + ". It shows on the dashboard next to the screenshot.",
+			InputSchema: obj(map[string]any{
+				"run_id":     runIDProp,
+				"kind":       map[string]any{"type": "string", "enum": kindList(), "description": "crash (error or crash), control (button or control doesn't work), glitch (stuck, clipping, fell through), animation (animation or model broken: hands, rigs), numbers (health, damage or score math off), too_hard (died too fast), cramped (no room to move), looks_bad, slow (laggy here), other."},
+				"text":       str("What happened, in plain words: \"died 3 s after spawning, the spikes by the door are hard to see\"."),
+				"where":      str("Where in the game: a node path, a level or a spot, e.g. \"level 2, by the first door\"."),
+				"severity":   map[string]any{"type": "string", "enum": Severities, "description": "minor, major or blocker. Default depends on the kind."},
+				"screenshot": map[string]any{"type": "boolean", "description": "Take a screenshot now and attach it. Default true while the game is running."},
+			}, "kind", "text"),
+		},
+		{
+			Name:        "bmo_feedback",
+			Description: "Every playtester note on the run (from people, agents, the bot and the game), grouped by kind, and how the latest bmo_playtest went.",
 			InputSchema: obj(map[string]any{"run_id": runIDProp}),
 		},
 		{

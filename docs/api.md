@@ -5,7 +5,7 @@ routes; changing anything needs `BMO_TOKEN`.
 
 | Route | What |
 | --- | --- |
-| `GET /api/runs?limit=100` | Runs, newest first, with roll-ups: steps, errors, warnings, shots, samples, avg_fps, min_fps, max_process_ms, profile, cpus, memory_mb, fps_cap, avg_cores, max_cores, max_mem_mb |
+| `GET /api/runs?limit=100` | Runs, newest first, with roll-ups: steps, errors, warnings, shots, samples, avg_fps, min_fps, max_process_ms, profile, cpus, memory_mb, fps_cap, avg_cores, max_cores, max_mem_mb, notes |
 | `GET /api/runs/{id}` | One run and its steps (tool, who called it, arguments, result summary, time, screenshot number) |
 | `GET /api/runs/{id}/logs?after=0&level=warning` | Log lines (src: godot, import, mcp, runner; level: error, warning, info) |
 | `GET /api/runs/{id}/samples?after=0` | Probe rows: t, launch, fps, process_ms, physics_ms, draw_calls, objects, nodes, mem_mb, vram_mb |
@@ -13,6 +13,10 @@ routes; changing anything needs `BMO_TOKEN`.
 | `GET /api/runs/{id}/shots/{n}` | Screenshot PNG |
 | `POST /api/runs` | Start a run: `{"repo","ref","path","label","gpu","profile","cpus","memory_mb","fps_cap"}` |
 | `POST /api/runs/{id}/stop` | End a run |
+| `GET /api/runs/{id}/notes` | Playtester feedback (kind, severity, text, where, by, source, shot) plus the kinds and the latest playtest |
+| `POST /api/runs/{id}/notes` | Add a note: `{"kind","text","where","severity","screenshot":true}` |
+| `DELETE /api/runs/{id}/notes/{n}` | Remove a note |
+| `POST /api/runs/{id}/playtest` | Start a playtest: `{"level":"basic|todo|advanced","seconds","todo","script","player","scene","keep_game"}` ([playtest.md](playtest.md)) |
 | `GET /api/info` | Runner image, limits, live runs, MCP address, and `budget`: cores and memory held by live runs out of the totals, server load per core, busy limit, default FPS cap |
 | `POST /mcp` | The MCP endpoint (see [agents.md](agents.md)) |
 

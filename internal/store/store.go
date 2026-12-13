@@ -51,6 +51,26 @@ type Run struct {
 	AvgCores float64 `json:"avg_cores"`
 	MaxCores float64 `json:"max_cores"`
 	MaxMemMB float64 `json:"max_mem_mb"`
+
+	// Playtester notes filed on the run.
+	Notes int `json:"notes"`
+}
+
+// Note is one piece of playtester feedback on a run: "cramped here",
+// "died too fast", "this button does nothing". People, agents, B.M.O's
+// playtest bot and the game itself file them.
+type Note struct {
+	RunID    string    `json:"run_id"`
+	N        int       `json:"n"`
+	At       time.Time `json:"at"`
+	By       string    `json:"by"`     // who filed it: "dashboard", an MCP client, "bmo-bot basic", "game"
+	Source   string    `json:"source"` // person, agent, bot, script, game
+	Kind     string    `json:"kind"`   // cramped, looks_bad, too_hard, glitch, control, animation, numbers, slow, crash, other
+	Severity string    `json:"severity"`
+	Text     string    `json:"text"`
+	Where    string    `json:"where"` // a node path or spot in the game, when known
+	Shot     int       `json:"shot"`  // screenshot number, 0 = none
+	Step     int       `json:"step"`  // the tool call it came from, 0 = none
 }
 
 // Usage is one reading of a run container's CPU and memory.
@@ -133,6 +153,10 @@ CREATE TABLE IF NOT EXISTS samples (
 CREATE TABLE IF NOT EXISTS usage (
   run_id TEXT, n INTEGER, at INTEGER, cores REAL, mem_mb REAL, PRIMARY KEY (run_id, n)
 );
+CREATE TABLE IF NOT EXISTS notes (
+  run_id TEXT, n INTEGER, at INTEGER, by TEXT, source TEXT, kind TEXT, severity TEXT, text TEXT, place TEXT, shot INTEGER, step INTEGER,
+  PRIMARY KEY (run_id, n)
+);
 CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT);
 `
 
@@ -148,7 +172,7 @@ func Open(path string) (*Store, error) {
 	}
 	// Columns added after the first release.
 	for _, col := range []string{"profile TEXT DEFAULT ''", "cpus REAL DEFAULT 0", "memory_mb INTEGER DEFAULT 0", "fps_cap INTEGER DEFAULT 0",
-		"avg_cores REAL DEFAULT 0", "max_cores REAL DEFAULT 0", "max_mem_mb REAL DEFAULT 0"} {
+		"avg_cores REAL DEFAULT 0", "max_cores REAL DEFAULT 0", "max_mem_mb REAL DEFAULT 0", "notes INTEGER DEFAULT 0"} {
 		name := strings.Fields(col)[0]
 		var n int
 		_ = db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('runs') WHERE name=?`, name).Scan(&n)
@@ -192,14 +216,14 @@ last_used=excluded.last_used, profile=excluded.profile, cpus=excluded.cpus, memo
 }
 
 const runCols = `id,label,repo,ref,path,by,gpu,godot,status,phase,error,container,runner_url,vnc_url,created,started,ended,last_used,
-steps,errors,warnings,shots,samples,avg_fps,min_fps,max_process_ms,profile,cpus,memory_mb,fps_cap,avg_cores,max_cores,max_mem_mb`
+steps,errors,warnings,shots,samples,avg_fps,min_fps,max_process_ms,profile,cpus,memory_mb,fps_cap,avg_cores,max_cores,max_mem_mb,notes`
 
 func scanRun(sc interface{ Scan(...any) error }) (Run, error) {
 	var r Run
 	var c, st, en, lu int64
 	err := sc.Scan(&r.ID, &r.Label, &r.Repo, &r.Ref, &r.Path, &r.By, &r.GPU, &r.Godot, &r.Status, &r.Phase, &r.Error, &r.Container,
 		&r.RunnerURL, &r.VNCURL, &c, &st, &en, &lu, &r.Steps, &r.Errors, &r.Warnings, &r.Shots, &r.Samples, &r.AvgFPS, &r.MinFPS, &r.MaxProcMS,
-		&r.Profile, &r.CPUs, &r.MemoryMB, &r.FPSCap, &r.AvgCores, &r.MaxCores, &r.MaxMemMB)
+		&r.Profile, &r.CPUs, &r.MemoryMB, &r.FPSCap, &r.AvgCores, &r.MaxCores, &r.MaxMemMB, &r.Notes)
 	r.Created, r.Started, r.Ended, r.LastUsed = tm(c), tm(st), tm(en), tm(lu)
 	return r, err
 }
@@ -274,6 +298,82 @@ func (s *Store) Steps(runID string) ([]Step, error) {
 		out = append(out, st)
 	}
 	return out, rows.Err()
+}
+
+// AddNote files a playtester note and returns its number. A note with the
+// same kind, place and text as one already on the run is not filed again
+// (the playtest bot finds the same bug every time it runs); its number is
+// returned with added false.
+func (s *Store) AddNote(nt Note) (n int, added bool, err error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, false, err
+	}
+	defer tx.Rollback()
+	err = tx.QueryRow(`SELECT n FROM notes WHERE run_id=? AND kind=? AND place=? AND text=?`, nt.RunID, nt.Kind, nt.Where, nt.Text).Scan(&n)
+	if err == nil {
+		return n, false, nil
+	}
+	if err != sql.ErrNoRows {
+		return 0, false, err
+	}
+	if err := tx.QueryRow(`SELECT COALESCE(MAX(n),0)+1 FROM notes WHERE run_id=?`, nt.RunID).Scan(&n); err != nil {
+		return 0, false, err
+	}
+	if _, err := tx.Exec(`INSERT INTO notes VALUES (?,?,?,?,?,?,?,?,?,?,?)`, nt.RunID, n, ms(nt.At), nt.By, nt.Source, nt.Kind, nt.Severity, nt.Text, nt.Where, nt.Shot, nt.Step); err != nil {
+		return 0, false, err
+	}
+	if _, err := tx.Exec(`UPDATE runs SET notes=notes+1 WHERE id=?`, nt.RunID); err != nil {
+		return 0, false, err
+	}
+	return n, true, tx.Commit()
+}
+
+// Notes returns a run's playtester notes in the order they were filed.
+func (s *Store) Notes(runID string) ([]Note, error) {
+	rows, err := s.db.Query(`SELECT run_id,n,at,by,source,kind,severity,text,place,shot,step FROM notes WHERE run_id=? ORDER BY n`, runID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Note
+	for rows.Next() {
+		var nt Note
+		var at int64
+		if err := rows.Scan(&nt.RunID, &nt.N, &at, &nt.By, &nt.Source, &nt.Kind, &nt.Severity, &nt.Text, &nt.Where, &nt.Shot, &nt.Step); err != nil {
+			return nil, err
+		}
+		nt.At = tm(at)
+		out = append(out, nt)
+	}
+	return out, rows.Err()
+}
+
+// DeleteNote removes one note, e.g. one a person filed by mistake.
+func (s *Store) DeleteNote(runID string, n int) (bool, error) {
+	res, err := s.db.Exec(`DELETE FROM notes WHERE run_id=? AND n=?`, runID, n)
+	if err != nil {
+		return false, err
+	}
+	k, _ := res.RowsAffected()
+	if k > 0 {
+		_, err = s.db.Exec(`UPDATE runs SET notes=MAX(notes-1,0) WHERE id=?`, runID)
+	}
+	return k > 0, err
+}
+
+// LastLogN is the number of a run's newest log line.
+func (s *Store) LastLogN(runID string) int64 {
+	var n int64
+	_ = s.db.QueryRow(`SELECT COALESCE(MAX(n),0) FROM logs WHERE run_id=?`, runID).Scan(&n)
+	return n
+}
+
+// LastSampleN is the number of a run's newest probe row.
+func (s *Store) LastSampleN(runID string) int64 {
+	var n int64
+	_ = s.db.QueryRow(`SELECT COALESCE(MAX(n),0) FROM samples WHERE run_id=?`, runID).Scan(&n)
+	return n
 }
 
 // Level guesses a Godot log line's level.

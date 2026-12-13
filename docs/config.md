@@ -31,6 +31,7 @@ All settings are environment variables, usually in `.env`.
 | `BMO_BUSY_LOAD` | `0.8` | No new runs while the server's 1-minute load per core is above this. `0` = off |
 | `BMO_FPS_CAP` | `60` | Frame-rate cap for runs that don't set `fps_cap`, so an idle game doesn't spin the CPU. `0` = no cap |
 | `BMO_IDLE_LIFE` | `15m` | A run with no tool calls for this long ends |
+| `BMO_DIE_FAST` | `15s` | A death sooner than this after spawning is noted as "died too fast" ([playtest.md](playtest.md)) |
 | `BMO_MAX_LIFE` | `60m` | No run lives longer than this |
 | `BMO_KEEP_RUNS` | `200` | Screenshots are kept for this many recent runs; older runs keep their logs and numbers |
 | `BMO_REPO_HOSTS` | empty (any) | Comma list of git hosts runs may clone from |

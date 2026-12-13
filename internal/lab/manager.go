@@ -73,6 +73,9 @@ type Config struct {
 	WorkshopKey  string
 	WorkshopGPU  string // Workshop's GPU kind for gpu: "nvidia" runs (e.g. p4); "" = no GPU runs
 	MaxProjectMB int64  // biggest packed project sent to Workshop
+
+	// Playtests.
+	DieFast time.Duration // a death sooner than this after spawning is noted as too hard
 }
 
 // UseWorkshop says whether runs go to Workshop.
@@ -176,6 +179,7 @@ type Manager struct {
 
 	mu     sync.Mutex
 	active map[string]*live
+	tests  map[string]*PlaytestStatus // latest playtest per run
 	tools  []mcp.Tool
 
 	load func() (perCore float64, ok bool) // the server's 1-minute load per core
@@ -189,6 +193,8 @@ type live struct {
 	pullMu  sync.Mutex // one pull at a time: the watcher and Stop both pull
 	logNext int64
 	perfNxt int64
+
+	spawned map[string]time.Time // when each character last spawned (game events), under Manager.mu
 }
 
 // NewManager makes a manager. Runs go to Workshop when cfg.WorkshopURL is
@@ -689,6 +695,7 @@ func (m *Manager) pull(ctx context.Context, r store.Run, l *live) {
 		}
 		if m.db.AddLogs(r.ID, lines) == nil {
 			l.logNext = lg.Next
+			m.gameLines(r.ID, l, lines)
 		}
 	}
 	var pf struct {
@@ -891,6 +898,24 @@ func (m *Manager) saveShot(id, b64 string) int {
 		return 0
 	}
 	return n
+}
+
+// SnapShot takes a screenshot of a live, running game for a note and
+// returns its number, or 0 when there is no game to take one of.
+func (m *Manager) SnapShot(ctx context.Context, id, by string) int {
+	r, err := m.db.GetRun(id)
+	if err != nil || r.Status != "running" {
+		return 0
+	}
+	raw, err := m.Call(ctx, id, "take_screenshot", json.RawMessage(`{"responseMode":"preview"}`), by)
+	if err != nil {
+		return 0
+	}
+	if _, isErr, _ := readResult(raw); isErr {
+		return 0
+	}
+	r, _ = m.db.GetRun(id)
+	return r.Shots
 }
 
 // ShotPath is where a run's screenshot n is kept.

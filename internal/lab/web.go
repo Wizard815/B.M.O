@@ -210,6 +210,77 @@ func (w *Web) Handler() http.Handler {
 		rw.Header().Set("Cache-Control", "private, max-age=86400")
 		http.ServeContent(rw, r, "", time.Time{}, f)
 	}))
+	mux.HandleFunc("GET /api/runs/{id}/notes", w.need("read", func(rw http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		if _, err := w.M.db.GetRun(id); err != nil {
+			http.Error(rw, "no such run", 404)
+			return
+		}
+		notes, err := w.M.db.Notes(id)
+		if err != nil {
+			http.Error(rw, err.Error(), 500)
+			return
+		}
+		if notes == nil {
+			notes = []store.Note{}
+		}
+		out := map[string]any{"notes": notes, "kinds": NoteKinds, "severities": Severities, "levels": PlaytestLevels, "todo_help": todoHelp}
+		if p, ok := w.M.PlaytestOf(id); ok {
+			out["playtest"] = p
+		}
+		writeJSON(rw, out)
+	}))
+	mux.HandleFunc("POST /api/runs/{id}/notes", w.need("full", func(rw http.ResponseWriter, r *http.Request) {
+		var in struct {
+			store.Note
+			Screenshot bool `json:"screenshot"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(rw, r.Body, 1<<16)).Decode(&in); err != nil {
+			http.Error(rw, "bad request", 400)
+			return
+		}
+		nt := store.Note{RunID: r.PathValue("id"), By: "dashboard", Source: "person", Kind: in.Kind, Text: in.Text, Where: in.Where, Severity: in.Severity}
+		if in.Screenshot {
+			nt.Shot = w.M.SnapShot(r.Context(), nt.RunID, "dashboard")
+		}
+		kept, _, err := w.M.AddNote(nt)
+		if err != nil {
+			http.Error(rw, err.Error(), 400)
+			return
+		}
+		writeJSON(rw, kept)
+	}))
+	mux.HandleFunc("DELETE /api/runs/{id}/notes/{n}", w.need("full", func(rw http.ResponseWriter, r *http.Request) {
+		n, err := strconv.Atoi(r.PathValue("n"))
+		if err != nil {
+			http.NotFound(rw, r)
+			return
+		}
+		ok, err := w.M.db.DeleteNote(r.PathValue("id"), n)
+		if err != nil {
+			http.Error(rw, err.Error(), 500)
+			return
+		}
+		if !ok {
+			http.NotFound(rw, r)
+			return
+		}
+		rw.WriteHeader(http.StatusNoContent)
+	}))
+	mux.HandleFunc("POST /api/runs/{id}/playtest", w.need("full", func(rw http.ResponseWriter, r *http.Request) {
+		var req PlaytestRequest
+		if err := json.NewDecoder(http.MaxBytesReader(rw, r.Body, 1<<17)).Decode(&req); err != nil {
+			http.Error(rw, "bad request", 400)
+			return
+		}
+		id := r.PathValue("id")
+		if _, err := w.M.StartPlaytest(id, req, "dashboard"); err != nil {
+			http.Error(rw, err.Error(), 400)
+			return
+		}
+		p, _ := w.M.PlaytestOf(id)
+		writeJSON(rw, p)
+	}))
 	// Live view: noVNC in the run, proxied so the browser needs only B.M.O.
 	mux.HandleFunc("/runs/{id}/vnc/", w.need("full", w.vnc))
 	return securityHeaders(mux)

@@ -1,0 +1,406 @@
+package lab
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/wizard815/bmo/internal/mcp"
+	"github.com/wizard815/bmo/internal/store"
+)
+
+var jobRe = regexp.MustCompile(`const JOB := "(\w+)"`)
+var cfgRe = regexp.MustCompile(`const CONFIG_JSON := (".*")\n`)
+var srcRe = regexp.MustCompile(`const SOURCE := (".*")\n`)
+
+// fakeBot answers run_script the way playtest_bot.gd does in the demo game.
+func fakeBot(raw json.RawMessage) mcp.CallResult {
+	var args struct{ Script string }
+	_ = json.Unmarshal(raw, &args)
+	job := ""
+	if m := jobRe.FindStringSubmatch(args.Script); m != nil {
+		job = m[1]
+	}
+	var cfgText, src string
+	if m := cfgRe.FindStringSubmatch(args.Script); m != nil {
+		_ = json.Unmarshal([]byte(m[1]), &cfgText)
+	}
+	if m := srcRe.FindStringSubmatch(args.Script); m != nil {
+		_ = json.Unmarshal([]byte(m[1]), &src)
+	}
+	cfg := map[string]any{}
+	_ = json.Unmarshal([]byte(cfgText), &cfg)
+	var out any
+	switch job {
+	case "scan":
+		scan := map[string]any{
+			"buttons": []any{
+				map[string]any{"path": "/root/Main/UI/Spawn", "name": "UI/Spawn", "text": "Spawn", "wired": true},
+				map[string]any{"path": "/root/Main/UI/Shop", "name": "UI/Shop", "text": "Shop", "wired": false},
+				map[string]any{"path": "/root/Main/UI/Quit", "name": "UI/Quit", "text": "Quit", "wired": true},
+				map[string]any{"path": "/root/Main/UI/Buy", "name": "UI/Buy", "text": "Buy", "wired": true},
+			},
+			"player": map[string]any{"path": "/root/Main/Player", "name": "Player", "dim": 2},
+			"health": []any{map[string]any{"path": "/root/Main", "name": "Main", "prop": "health", "value": 100, "max": 100}},
+			"issues": []any{},
+		}
+		if cfg["deep"] == true {
+			scan["issues"] = []any{map[string]any{"kind": "animation", "text": "animation \"wave\" (Hands/AnimationPlayer) moves Finger, which doesn't exist", "where": "/root/Main/Hands/AnimationPlayer"}}
+		}
+		out = scan
+	case "click":
+		switch cfg["button"] {
+		case "/root/Main/UI/Quit":
+			panic("the bot must never press Quit")
+		case "/root/Main/UI/Shop":
+			out = map[string]any{"found": true, "pressed": true, "wired": false}
+		case "/root/Main/UI/Buy":
+			out = map[string]any{"found": true, "pressed": false, "wired": true, "covered_by": "UI/Banner"}
+		default:
+			out = map[string]any{"found": true, "pressed": true, "wired": true}
+		}
+	case "move":
+		out = map[string]any{"player": "/root/Main/Player", "name": "Player", "dim": 2, "moves": map[string]any{
+			"left": map[string]any{"dist": 30}, "right": map[string]any{"dist": 190}, "up": map[string]any{"dist": 190}, "down": map[string]any{"dist": 190}}}
+	case "mash":
+		out = map[string]any{"inputs": 12, "seconds": cfg["seconds"], "deaths": []any{map[string]any{"t": 2, "how": "health reached 0"}},
+			"issues": []any{map[string]any{"kind": "glitch", "text": "the player went far off the map (y = 30000) while pressing Down", "where": "/root/Main/Player"}}}
+	case "user":
+		notes := []any{}
+		if strings.Contains(src, "Nope") {
+			notes = append(notes, map[string]any{"kind": "control", "text": "step 2 (click Nope): there is no button called \"Nope\" on screen"})
+		}
+		if cfg["optional"] == true && src == "" {
+			out = map[string]any{"skipped": true, "notes": notes}
+		} else {
+			out = map[string]any{"done": true, "notes": notes}
+		}
+	default:
+		return mcp.ErrorResult("unknown job")
+	}
+	b, _ := json.Marshal(map[string]any{"result": out})
+	return mcp.TextResult(string(b))
+}
+
+func init() { pause = 50 * time.Millisecond }
+
+func startRun(t *testing.T, m *Manager) string {
+	t.Helper()
+	r, err := m.Start(StartRequest{Label: "playtest"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.WaitReady(t.Context(), r.ID, 10*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	return r.ID
+}
+
+func waitPlaytest(t *testing.T, m *Manager, id string, req PlaytestRequest) PlaytestStatus {
+	t.Helper()
+	done, err := m.StartPlaytest(id, req, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("playtest did not finish")
+	}
+	p, _ := m.PlaytestOf(id)
+	if p.State != "done" {
+		t.Fatalf("playtest %s: %s %v", p.State, p.Error, p.Did)
+	}
+	return p
+}
+
+func noteKinds(t *testing.T, m *Manager, id string) map[string][]store.Note {
+	notes, err := m.db.Notes(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string][]store.Note{}
+	for _, n := range notes {
+		out[n.Kind] = append(out[n.Kind], n)
+	}
+	return out
+}
+
+func TestLab_PlaytestBasicPressesButtonsAndMashes(t *testing.T) {
+	m, _, _ := setup(t, Config{})
+	id := startRun(t, m)
+	p := waitPlaytest(t, m, id, PlaytestRequest{Level: "basic", Seconds: 3})
+	k := noteKinds(t, m, id)
+	if len(k["control"]) != 2 || !strings.Contains(k["control"][0].Text+k["control"][1].Text, "Shop") || !strings.Contains(k["control"][0].Text+k["control"][1].Text, "UI/Banner is on top of it") {
+		t.Fatalf("dead and covered buttons should be noted: %+v", k["control"])
+	}
+	if len(k["too_hard"]) != 1 || !strings.Contains(k["too_hard"][0].Text, "died after 2 s") {
+		t.Fatalf("an early death should be noted: %+v", k["too_hard"])
+	}
+	if len(k["glitch"]) != 1 || k["glitch"][0].Shot == 0 {
+		t.Fatalf("a glitch while mashing should be noted with a screenshot: %+v", k["glitch"])
+	}
+	if len(k["animation"]) != 0 || len(k["cramped"]) != 0 {
+		t.Fatal("deep checks are for the advanced level")
+	}
+	if p.Found < 4 || len(p.Did) == 0 {
+		t.Fatalf("status: %+v", p)
+	}
+	steps, _ := m.db.Steps(id)
+	if steps[0].Tool != "stop_project" || steps[1].Tool != "run_project" || steps[1].By != "bmo-bot basic" {
+		t.Fatalf("the bot should restart the game first, as itself: %+v", steps[:2])
+	}
+	// The same bugs found again are not filed twice.
+	before, _ := m.db.Notes(id)
+	waitPlaytest(t, m, id, PlaytestRequest{Level: "basic", Seconds: 3})
+	after, _ := m.db.Notes(id)
+	if len(after) != len(before) {
+		t.Fatalf("a second playtest filed the same notes again: %d then %d", len(before), len(after))
+	}
+	r, _ := m.db.GetRun(id)
+	if r.Notes != len(after) {
+		t.Fatalf("run note count %d, notes %d", r.Notes, len(after))
+	}
+}
+
+func TestLab_PlaytestAdvancedFindsAnimationsAndCrampedSpots(t *testing.T) {
+	m, _, _ := setup(t, Config{})
+	id := startRun(t, m)
+	waitPlaytest(t, m, id, PlaytestRequest{Level: "advanced", Seconds: 3})
+	k := noteKinds(t, m, id)
+	if len(k["animation"]) != 1 || !strings.Contains(k["animation"][0].Text, "Finger") {
+		t.Fatalf("broken animation track not noted: %+v", k["animation"])
+	}
+	if len(k["cramped"]) != 1 || !strings.Contains(k["cramped"][0].Text, "only 30 px left") {
+		t.Fatalf("cramped start not noted: %+v", k["cramped"])
+	}
+}
+
+func TestLab_PlaytestOneAtATimeAndOnlyLiveRuns(t *testing.T) {
+	m, _, _ := setup(t, Config{})
+	id := startRun(t, m)
+	if _, err := m.StartPlaytest(id, PlaytestRequest{Level: "jump"}, "t"); err == nil {
+		t.Fatal("unknown level accepted")
+	}
+	if _, err := m.StartPlaytest(id, PlaytestRequest{Seconds: 1000}, "t"); err == nil {
+		t.Fatal("too long a mash accepted")
+	}
+	done, err := m.StartPlaytest(id, PlaytestRequest{Seconds: 3}, "t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.StartPlaytest(id, PlaytestRequest{Seconds: 3}, "t"); err == nil || !strings.Contains(err.Error(), "already running") {
+		t.Fatalf("two playtests at once: %v", err)
+	}
+	<-done
+	_, _ = m.Stop(id, "over")
+	if _, err := m.StartPlaytest(id, PlaytestRequest{}, "t"); err == nil {
+		t.Fatal("playtest on an ended run accepted")
+	}
+}
+
+func TestLab_TodoListParses(t *testing.T) {
+	steps, err := parseTodo("# warm up\n- [ ] click Start\n2. hold Right 2s\n* press \"jump\"\nsee \"Level 1\"\ncheck Player:health == 100\ncheck HUD/Ammo:text = \"12\"\nclick at 10 20\nmash 5\nshot\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(steps) != 9 {
+		t.Fatalf("got %d steps", len(steps))
+	}
+	if !strings.Contains(steps[0].Src, `await bot.click("Start")`) || !strings.Contains(steps[0].Src, `bot.step("step 1 (click Start)")`) {
+		t.Fatalf("click: %s", steps[0].Src)
+	}
+	if !strings.Contains(steps[1].Src, `bot.todo_hold("Right", 2)`) || !strings.Contains(steps[2].Src, `bot.todo_hold("jump", 0.08)`) {
+		t.Fatalf("hold/press: %s %s", steps[1].Src, steps[2].Src)
+	}
+	if !strings.Contains(steps[4].Src, `bot.todo_check("Player", "health", "==", 100)`) || !strings.Contains(steps[5].Src, `bot.todo_check("HUD/Ammo", "text", "==", "12")`) {
+		t.Fatalf("check: %s %s", steps[4].Src, steps[5].Src)
+	}
+	if steps[7].Secs != 5 || steps[8].Verb != "shot" || steps[7].Src != "" {
+		t.Fatalf("mash/shot: %+v %+v", steps[7], steps[8])
+	}
+	for _, bad := range []string{"", "# only a comment", "jump over the pit", "hold Right", "wait forever", "check health is fine"} {
+		if _, err := parseTodo(bad); err == nil {
+			t.Errorf("%q should be refused", bad)
+		}
+	}
+	// A quote in a step can't break out of the GDScript string.
+	st, err := parseTodo(`click a") ; OS.execute("rm", [])  #`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(st[0].Src, `await bot.click("a\") ; OS.execute(\"rm\", [])  #")`) {
+		t.Fatalf("not escaped: %s", st[0].Src)
+	}
+}
+
+func TestLab_PlaytestTodoFilesFailedSteps(t *testing.T) {
+	m, _, _ := setup(t, Config{})
+	id := startRun(t, m)
+	p := waitPlaytest(t, m, id, PlaytestRequest{Todo: "click Start\nclick Nope\nshot"})
+	if p.Level != "todo" {
+		t.Fatalf("a to-do list should pick the todo level: %s", p.Level)
+	}
+	k := noteKinds(t, m, id)
+	if len(k["control"]) != 1 || k["control"][0].Source != "script" {
+		t.Fatalf("failed step not noted: %+v", k)
+	}
+	joined := strings.Join(p.Did, "\n")
+	if !strings.Contains(joined, "✓ step 1: click Start") || !strings.Contains(joined, "✗ step 2: click Nope") || !strings.Contains(joined, "step 3: screenshot") {
+		t.Fatalf("did: %s", joined)
+	}
+}
+
+func TestLab_BotScriptIsFilledSafely(t *testing.T) {
+	src := fillBot("user", map[string]any{"player": `P"; quit() #`}, "extends RefCounted\nfunc play(bot):\n\tpass # \"<b>\"\n")
+	if strings.Contains(src, "__JOB__") || strings.Contains(src, "__CONFIG__") || strings.Contains(src, "__SOURCE__") {
+		t.Fatal("placeholders left")
+	}
+	if !strings.Contains(src, `const JOB := "user"`) {
+		t.Fatal("job not set")
+	}
+	m := cfgRe.FindStringSubmatch(src)
+	var cfg string
+	if m == nil || json.Unmarshal([]byte(m[1]), &cfg) != nil || !strings.Contains(cfg, `P\"; quit() #`) {
+		t.Fatalf("config not one quoted string: %v", m)
+	}
+	if !strings.Contains(src, `<b>`) {
+		t.Fatal("HTML escaping changes the script")
+	}
+}
+
+func TestLab_GameEventsCheckHealthMathAndDeaths(t *testing.T) {
+	m, _, _ := setup(t, Config{DieFast: 10 * time.Second})
+	id := startRun(t, m)
+	l := &live{}
+	t0 := time.Now()
+	line := func(dt time.Duration, text string) store.LogLine {
+		return store.LogLine{At: t0.Add(dt), Src: "godot", Text: text}
+	}
+	m.gameLines(id, l, []store.LogLine{
+		line(0, `[bmo] {"bmo":"spawn","who":"player"}`),
+		line(time.Second, `[bmo] {"bmo":"damage","who":"player","before":100,"amount":10,"after":90,"max":100}`), // fine
+		line(2*time.Second, `[bmo] {"bmo":"damage","who":"player","before":90,"amount":10,"after":75,"max":100}`),
+		line(3*time.Second, `[bmo] {"bmo":"damage","who":"player","before":5,"amount":10,"after":0}`), // clamped at 0: fine
+		line(3*time.Second, `[bmo] {"bmo":"heal","who":"player","before":95,"amount":10,"after":105,"max":100}`),
+		line(4*time.Second, `[bmo] {"bmo":"health","who":"boss","value":-3}`),
+		line(4*time.Second, `[bmo] {"bmo":"death","who":"player","by":"spikes"}`),
+		line(5*time.Second, `[bmo] {"bmo":"note","kind":"glitch","text":"fell through the floor","where":"level 1"}`),
+		line(5*time.Second, `[bmo] not json`),
+		line(5*time.Second, `hello [bmo] {"bmo":"note","kind":"glitch","text":"only at the start of a line"}`),
+	})
+	notes, _ := m.db.Notes(id)
+	texts := []string{}
+	for _, n := range notes {
+		if n.Source != "game" || n.By != "game" {
+			t.Errorf("game notes come from the game: %+v", n)
+		}
+		texts = append(texts, n.Kind+": "+n.Text)
+	}
+	want := []string{
+		"numbers: player's health math is off: 90 - 10 should be 80, the game says 75",
+		"numbers: player's health math is off: 95 + 10 should be 100, the game says 105",
+		"numbers: boss's health went below zero (-3)",
+		"too_hard: player died 4 s after spawning (spikes)",
+		"glitch: fell through the floor",
+	}
+	if strings.Join(texts, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("got\n%s\nwant\n%s", strings.Join(texts, "\n"), strings.Join(want, "\n"))
+	}
+	// A slow death is fine.
+	m.gameLines(id, l, []store.LogLine{line(10*time.Second, `[bmo] {"bmo":"spawn"}`), line(40*time.Second, `[bmo] {"bmo":"death"}`)})
+	if n, _ := m.db.Notes(id); len(n) != len(want) {
+		t.Fatal("a death 30 s after spawning should not be noted")
+	}
+	// A game can't file a note of a made-up kind.
+	m.gameLines(id, l, []store.LogLine{line(0, `[bmo] {"bmo":"note","kind":"<script>","text":"x"}`)})
+	if n, _ := m.db.Notes(id); len(n) != len(want) {
+		t.Fatal("unknown kind filed")
+	}
+}
+
+func TestLab_NotesAPIAndMCP(t *testing.T) {
+	m, _, h := setup(t, Config{ReadToken: "read-token"})
+	id := startRun(t, m)
+	do := func(method, path, tok, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		if tok != "" {
+			req.Header.Set("Authorization", "Bearer "+tok)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	note := `{"kind":"cramped","text":"no room by the door","where":"level 1","screenshot":true}`
+	if rec := do("POST", "/api/runs/"+id+"/notes", "read-token", note); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("read token filed a note: %d", rec.Code)
+	}
+	if rec := do("POST", "/api/runs/"+id+"/playtest", "read-token", `{}`); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("read token started a playtest: %d", rec.Code)
+	}
+	if rec := do("POST", "/api/runs/"+id+"/notes", "secret-token", `{"kind":"vibes","text":"x"}`); rec.Code != 400 {
+		t.Fatalf("unknown kind: %d", rec.Code)
+	}
+	if rec := do("POST", "/api/runs/"+id+"/notes", "secret-token", `{"kind":"looks_bad","text":"  "}`); rec.Code != 400 {
+		t.Fatalf("empty text: %d", rec.Code)
+	}
+	rec := do("POST", "/api/runs/"+id+"/notes", "secret-token", note)
+	var kept store.Note
+	_ = json.Unmarshal(rec.Body.Bytes(), &kept)
+	if rec.Code != 200 || kept.By != "dashboard" || kept.Source != "person" || kept.Severity != "minor" || kept.Shot != 1 {
+		t.Fatalf("note: %d %+v", rec.Code, kept)
+	}
+	rec = do("GET", "/api/runs/"+id+"/notes", "read-token", "")
+	var got struct {
+		Notes []store.Note
+		Kinds []NoteKind
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &got)
+	if rec.Code != 200 || len(got.Notes) != 1 || len(got.Kinds) != len(NoteKinds) {
+		t.Fatalf("list: %d %s", rec.Code, rec.Body.String())
+	}
+
+	c := &mcpClient{t: t, h: h, token: "secret-token"}
+	c.rpc("initialize", map[string]any{"clientInfo": map[string]string{"name": "hermes"}})
+	if r := c.call("bmo_note", map[string]any{"run_id": id, "kind": "numbers", "text": "ammo went to -1", "severity": "major", "screenshot": false}); r.IsError {
+		t.Fatal(r.Content[0].Text)
+	}
+	if r := c.call("bmo_note", map[string]any{"run_id": id, "kind": "feelings", "text": "x"}); !r.IsError {
+		t.Fatal("unknown kind accepted over MCP")
+	}
+	fb := c.call("bmo_feedback", map[string]any{"run_id": id})
+	if fb.IsError || !strings.Contains(fb.Content[0].Text, "ammo went to -1") || !strings.Contains(fb.Content[0].Text, "no room by the door") || !strings.Contains(fb.Content[0].Text, "hermes") {
+		t.Fatalf("feedback: %s", fb.Content[0].Text)
+	}
+	rep := c.call("bmo_run_report", map[string]any{"run_id": id})
+	if !strings.Contains(rep.Content[0].Text, `"numbers": 1`) {
+		t.Fatalf("report lacks note counts: %s", rep.Content[0].Text)
+	}
+	pt := c.call("bmo_playtest", map[string]any{"run_id": id, "level": "basic", "seconds": 3})
+	if pt.IsError || !strings.Contains(pt.Content[0].Text, "Shop") {
+		t.Fatalf("bmo_playtest: %s", pt.Content[0].Text)
+	}
+
+	_, resp := c.rpc("prompts/list", nil)
+	if !strings.Contains(string(resp.Result), `"playtest"`) {
+		t.Fatalf("prompts: %s", resp.Result)
+	}
+	_, resp = c.rpc("prompts/get", map[string]any{"name": "playtest", "arguments": map[string]string{"goals": "open the shop"}})
+	if !strings.Contains(string(resp.Result), "open the shop") || !strings.Contains(string(resp.Result), "bmo_note") {
+		t.Fatalf("prompt: %s", resp.Result)
+	}
+
+	if rec := do("DELETE", "/api/runs/"+id+"/notes/1", "read-token", ""); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("read token deleted a note: %d", rec.Code)
+	}
+	if rec := do("DELETE", "/api/runs/"+id+"/notes/1", "secret-token", ""); rec.Code != 204 {
+		t.Fatalf("delete: %d", rec.Code)
+	}
+	if rec := do("DELETE", "/api/runs/"+id+"/notes/1", "secret-token", ""); rec.Code != 404 {
+		t.Fatalf("delete twice: %d", rec.Code)
+	}
+}

@@ -75,6 +75,19 @@ tr.rowlink:hover td{background:var(--chip)}
 dialog{border:1px solid var(--line);border-radius:10px;background:var(--panel);color:var(--ink);max-width:min(1100px,95vw);padding:12px}
 dialog img{max-width:100%;display:block}
 .login{max-width:420px;margin:12vh auto}
+textarea{font:13px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:9px 10px;width:100%;min-height:120px}
+.levels{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px}
+.levels button[aria-pressed="true"]{background:var(--accent);border-color:var(--accent);color:var(--accent-ink);font-weight:600}
+.did{margin:8px 0 0;padding-left:0;list-style:none;font-size:13px;max-height:14em;overflow:auto}
+.notes{list-style:none;margin:0;padding:0}
+.notes li{display:grid;grid-template-columns:1fr auto auto;gap:10px;padding:10px 0;border-bottom:1px solid var(--line);align-items:start}
+.notes img{width:140px;border-radius:6px;border:1px solid var(--line);cursor:zoom-in;display:block}
+.notes h3{font-size:13px;margin:14px 0 2px;color:var(--quiet);text-transform:uppercase;letter-spacing:.03em}
+.sev-blocker{color:var(--bad)}.sev-major{color:var(--warn)}.sev-minor{color:var(--quiet)}
+.noteform{grid-template-columns:1.2fr 1fr 2fr 1.2fr auto;align-items:end}
+@media (max-width:820px){.noteform{grid-template-columns:1fr 1fr}}
+.check{display:flex;gap:8px;align-items:center;min-height:44px;color:var(--ink);font-size:14px;margin:0}
+.check input{width:22px;min-height:22px}
 .status{min-height:1.4em}
 .kv{display:flex;gap:14px;flex-wrap:wrap;color:var(--quiet);font-size:13px}
 .kv b{color:var(--ink);font-weight:600}
@@ -169,7 +182,7 @@ async function listPage() {
   </section>
   <section class="card"><h2>Runs</h2>
     <p class="kv">${info ? `<span>Live: <b>${info.active}</b> of ${info.max_runs}</span>${info.budget && info.budget.total_cpus ? `<span>Cores in use: <b>${Number(info.budget.used_cpus).toFixed(1)}</b> of ${Number(info.budget.total_cpus).toFixed(1)}</span>` : ""}${info.budget && info.budget.load_per_core !== undefined ? `<span>Server load: <b>${Number(info.budget.load_per_core).toFixed(2)}</b> per core${info.budget.busy_load ? ` (new runs wait above ${Number(info.budget.busy_load).toFixed(2)})` : ""}</span>` : ""}<span>Godot <b>${esc(info.godot)}</b></span><span>Runs end after <b>${esc(info.idle_life)}</b> idle or <b>${esc(info.max_life)}</b> in all</span><span>MCP for agents: <b>${esc(info.mcp_url)}</b></span>` : ""}</p>
-    <div style="overflow-x:auto"><table><thead><tr><th>Run</th><th>State</th><th>Started by</th><th>Frame rate (avg / low)</th><th>Peak CPU / RAM</th><th>Errors</th><th>Steps</th><th>Length</th><th>When</th></tr></thead><tbody id="rows"><tr><td colspan="9" class="muted">Loading…</td></tr></tbody></table></div>
+    <div style="overflow-x:auto"><table><thead><tr><th>Run</th><th>State</th><th>Started by</th><th>Frame rate (avg / low)</th><th>Peak CPU / RAM</th><th>Errors</th><th>Notes</th><th>Steps</th><th>Length</th><th>When</th></tr></thead><tbody id="rows"><tr><td colspan="10" class="muted">Loading…</td></tr></tbody></table></div>
   </section>`;
   $("#sf").onsubmit = async e => {
     e.preventDefault();
@@ -189,17 +202,18 @@ async function listPage() {
       <td class="num">${fmt(r.avg_fps)} / ${fmt(r.min_fps)}</td>
       <td class="num">${r.max_cores ? fmt(r.max_cores, 1) + " cores" : "–"} / ${r.max_mem_mb ? Math.round(r.max_mem_mb) + " MB" : "–"}</td>
       <td class="num ${r.errors ? "err" : ""}">${r.errors}${r.warnings ? ` <span class="warn">+${r.warnings} warn</span>` : ""}</td>
+      <td class="num ${r.notes ? "warn" : ""}">${r.notes || 0}</td>
       <td class="num">${r.steps}</td>
       <td class="num">${dur(r.started, r.ended)}</td>
       <td>${ago(r.created)}</td></tr>`).join("")
-      : `<tr><td colspan="9" class="muted">No runs yet. Start one above, or point an agent at the MCP address.</td></tr>`;
+      : `<tr><td colspan="10" class="muted">No runs yet. Start one above, or point an agent at the MCP address.</td></tr>`;
     document.querySelectorAll("tr.rowlink").forEach(tr => {
       const go = () => location.hash = "#/runs/" + tr.dataset.id;
       tr.onclick = e => { if (e.target.tagName !== "A") go(); };
       tr.onkeydown = e => { if (e.key === "Enter") go(); };
     });
   };
-  await load().catch(err => $("#rows").innerHTML = `<tr><td colspan="9" class="err">${esc(err.message)}</td></tr>`);
+  await load().catch(err => $("#rows").innerHTML = `<tr><td colspan="10" class="err">${esc(err.message)}</td></tr>`);
   timer = setInterval(() => load().catch(() => {}), 3000);
 }
 
@@ -218,6 +232,31 @@ async function runPage(id) {
       <div class="legend"><span><i class="sw" style="background:var(--cpu)"></i>CPU (cores)</span><span><i class="sw" style="background:var(--mem)"></i>Memory (MB)</span><span id="unote"></span></div></section>
     </div>
   </div>
+  <section class="card" id="pt"><h2>Playtest</h2>
+    <p class="muted" style="margin-top:0">B.M.O plays the game like a tester and files what it finds under Feedback. It restarts the game first.</p>
+    <div class="levels" role="group" aria-label="Playtest level">
+      <button type="button" data-level="basic" aria-pressed="true">1 · Button masher</button>
+      <button type="button" data-level="todo" aria-pressed="false">2 · To-do list</button>
+      <button type="button" data-level="advanced" aria-pressed="false">3 · Advanced checks</button>
+      <button type="button" data-level="agent" aria-pressed="false">4 · An agent plays it</button>
+    </div>
+    <p id="ptwhat" class="muted" style="font-size:13px"></p>
+    <div id="ptform"></div>
+    <p id="ptst" class="status" role="status" aria-live="polite"></p>
+    <ul class="did" id="ptdid"></ul>
+  </section>
+  <section class="card" id="fb"><h2>Feedback <span id="fbcount" class="muted" style="font-weight:400"></span></h2>
+    <form id="nf" class="grid noteform">
+      <div><label for="nkind">What's wrong</label><select id="nkind"></select></div>
+      <div><label for="nsev">How bad</label><select id="nsev"><option value="">Usual for the kind</option><option value="minor">Minor</option><option value="major">Major</option><option value="blocker">Blocker</option></select></div>
+      <div><label for="ntext">What happened</label><input id="ntext" required placeholder="died 3 s after spawning, spikes hard to see"></div>
+      <div><label for="nwhere">Where (optional)</label><input id="nwhere" placeholder="level 2, by the door"></div>
+      <div><button class="primary" type="submit">Add note</button></div>
+      <label class="check" style="grid-column:1/-1"><input type="checkbox" id="nshot" checked> Attach a screenshot of the game now</label>
+    </form>
+    <p id="nfst" class="status" role="status"></p>
+    <div id="notes"><p class="muted">No feedback yet. Run a playtest, add a note, or let an agent play.</p></div>
+  </section>
   <section class="card"><h2>Logs</h2>
     <div class="tools">
       <div><label for="lvl">Show</label><select id="lvl"><option value="">Everything</option><option value="warning">Warnings and errors</option><option value="error">Errors only</option></select></div>
@@ -241,7 +280,92 @@ async function runPage(id) {
   $("#q").oninput = renderLogs;
   $("#fol").onclick = () => { follow = !follow; $("#fol").setAttribute("aria-pressed", follow); $("#fol").textContent = follow ? "Following new lines" : "Paused (click to follow)"; renderLogs(); };
 
+  /* playtest + feedback */
+  let level = "basic", kinds = [], notesSig = "", ptRunning = false;
+  const what = {
+    basic: "Starts the game, looks at the first screen, presses every button and mashes keys and clicks. Finds errors, crashes, dead buttons, early deaths and frame-rate drops.",
+    todo: "Your steps, one a line, run in order. A step that doesn't work becomes a note.",
+    advanced: "The button masher plus deep checks: animation tracks that point at missing nodes or bones (broken hands), missing pictures and meshes, cut-off or off-screen text, overlapping buttons, a walking test for cramped spots, health out of bounds, and the game's own bmo/playtest.gd.",
+    agent: "An agent (Hermes, Claude Code) plays the game over MCP like a first-time player and files notes in its own words. Ask it with the playtest prompt below.",
+  };
+  const drawForm = () => {
+    $("#ptwhat").textContent = what[level];
+    document.querySelectorAll("[data-level]").forEach(b => b.setAttribute("aria-pressed", b.dataset.level === level));
+    const secs = `<div><label for="ptsec">Mash buttons for (seconds)</label><input id="ptsec" type="number" min="3" max="120" value="20"></div>`;
+    const player = `<div><label for="ptplayer">Player node (if B.M.O can't find it)</label><input id="ptplayer" placeholder="Player"></div>`;
+    const go = `<div><button class="primary" id="ptgo" type="button">Run playtest</button></div>`;
+    if (level === "basic") $("#ptform").innerHTML = `<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(200px,1fr));align-items:end">${secs}${player}${go}</div>`;
+    if (level === "advanced") $("#ptform").innerHTML = `<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(200px,1fr));align-items:end">${secs}${player}${go}</div>
+      <details style="margin-top:10px"><summary>Your own playtest script (optional)</summary>
+      <label for="ptscript">GDScript with func play(bot). Leave empty to use the game's bmo/playtest.gd, if it has one.</label>
+      <textarea id="ptscript" spellcheck="false" placeholder="extends RefCounted&#10;&#10;func play(bot) -> void:&#10;&#9;await bot.hold(&quot;Right&quot;, 2.0)&#10;&#9;var p = bot.player()&#10;&#9;bot.expect(p.position.x > 600, &quot;cramped&quot;, &quot;couldn't walk past the first wall&quot;)"></textarea></details>`;
+    if (level === "todo") $("#ptform").innerHTML = `<label for="pttodo">Steps, one a line</label>
+      <textarea id="pttodo" spellcheck="false" placeholder="click Start&#10;hold Right 2&#10;press Space&#10;see Level 1&#10;check Player:health == 100&#10;mash 10&#10;shot"></textarea>
+      <p class="muted" style="font-size:13px">Steps: click &lt;button&gt;, press &lt;key or action&gt;, hold &lt;key&gt; &lt;seconds&gt;, wait &lt;seconds&gt;, type &lt;text&gt;, click at &lt;x&gt; &lt;y&gt;, see &lt;text&gt;, check &lt;node&gt;:&lt;property&gt; == &lt;value&gt;, mash &lt;seconds&gt;, shot. List dashes and [ ] boxes are fine.</p>
+      <div style="margin-top:8px">${go.replace(/<\/?div>/g, "")}</div>`;
+    if (level === "agent") {
+      const prompt = `Playtest run ${id} in B.M.O: call bmo_use_run with run_id ${id}, then follow B.M.O's "playtest" prompt. Goals: play the first few minutes like a new player and try every button.`;
+      $("#ptform").innerHTML = `<p style="margin:0 0 6px">Connect the agent to <b>${esc(info ? info.mcp_url : "/mcp")}</b> with BMO_TOKEN, then send it this (or pick the <b>playtest</b> prompt in its MCP menu):</p>
+        <label for="ptprompt">Message for the agent</label><textarea id="ptprompt" readonly style="min-height:70px">${esc(prompt)}</textarea>
+        <div style="margin-top:8px"><button type="button" id="ptcopy">Copy message</button></div>`;
+      $("#ptcopy").onclick = async () => { try { await navigator.clipboard.writeText($("#ptprompt").value); $("#ptst").textContent = "Copied. Paste it to the agent."; } catch { $("#ptprompt").select(); $("#ptst").textContent = "Select the text and copy it."; } };
+    }
+    if ($("#ptgo")) { $("#ptgo").disabled = ptRunning; $("#ptgo").onclick = runPlaytest; }
+  };
+  document.querySelectorAll("[data-level]").forEach(b => b.onclick = () => { level = b.dataset.level; drawForm(); });
+  const runPlaytest = async () => {
+    const body = {level};
+    if ($("#ptsec")) body.seconds = Number($("#ptsec").value) || 20;
+    if ($("#ptplayer")) body.player = $("#ptplayer").value.trim();
+    if ($("#pttodo")) body.todo = $("#pttodo").value;
+    if ($("#ptscript")) body.script = $("#ptscript").value;
+    const st = $("#ptst"); st.className = "status"; st.textContent = "Starting the playtest…";
+    try { await api(`/api/runs/${id}/playtest`, {method:"POST", body:JSON.stringify(body)}); ptRunning = true; drawForm(); loadNotes(); }
+    catch (err) { st.textContent = err.message; st.className = "status err"; }
+  };
+  const loadNotes = async () => {
+    const d = await api(`/api/runs/${id}/notes`);
+    if (!kinds.length) { kinds = d.kinds; $("#nkind").innerHTML = kinds.map(k => `<option value="${esc(k.name)}">${esc(k.label)}</option>`).join(""); }
+    const p = d.playtest;
+    if (p) {
+      ptRunning = p.state === "running";
+      const lvl = {basic:"button masher", todo:"to-do list", advanced:"advanced"}[p.level] || p.level;
+      $("#ptst").className = "status" + (p.state === "failed" ? " err" : "");
+      $("#ptst").textContent = p.state === "running" ? `The ${lvl} playtest is running (${dur(p.started)})…` :
+        p.state === "failed" ? `The ${lvl} playtest stopped: ${p.error}` : `The ${lvl} playtest finished in ${dur(p.started, p.ended)} and found ${p.found} new ${p.found === 1 ? "problem" : "problems"}.`;
+      $("#ptdid").innerHTML = (p.did || []).map(x => `<li>${esc(x)}</li>`).join("");
+      if ($("#ptgo")) $("#ptgo").disabled = ptRunning;
+    }
+    const sig = d.notes.map(n => n.n).join(",");
+    if (sig === notesSig) return;
+    notesSig = sig;
+    $("#fbcount").textContent = d.notes.length ? `· ${d.notes.length}` : "";
+    if (!d.notes.length) { $("#notes").innerHTML = `<p class="muted">No feedback yet. Run a playtest, add a note, or let an agent play.</p>`; return; }
+    const label = Object.fromEntries(d.kinds.map(k => [k.name, k.label]));
+    const groups = d.kinds.filter(k => d.notes.some(n => n.kind === k.name));
+    $("#notes").innerHTML = groups.map(k => {
+      const list = d.notes.filter(n => n.kind === k.name);
+      return `<h3>${esc(label[k.name])} · ${list.length}</h3><ul class="notes">${list.map(n => `<li>
+        <div><span class="badge sev-${esc(n.severity)}">${esc(n.severity)}</span> ${esc(n.text)}
+          <div class="muted" style="font-size:12px">${n.where ? esc(n.where) + " · " : ""}${esc(n.by)} (${esc(n.source)}) · ${ago(n.at)}</div></div>
+        <div>${n.shot ? `<img loading="lazy" alt="Screenshot for note ${n.n}" src="/api/runs/${id}/shots/${n.shot}" data-zoom>` : ""}</div>
+        <div><button type="button" data-del="${n.n}" aria-label="Remove note ${n.n}">Remove</button></div></li>`).join("")}</ul>`;
+    }).join("");
+    document.querySelectorAll("#notes img[data-zoom]").forEach(img => img.onclick = () => { $("#zoomimg").src = img.src; $("#zoomimg").alt = img.alt; $("#zoom").showModal(); });
+    document.querySelectorAll("[data-del]").forEach(b => b.onclick = async () => { b.disabled = true; await api(`/api/runs/${id}/notes/${b.dataset.del}`, {method:"DELETE"}).catch(() => {}); notesSig = ""; loadNotes(); });
+  };
+  $("#nf").onsubmit = async e => {
+    e.preventDefault();
+    const st = $("#nfst"); st.className = "status"; st.textContent = "Saving…";
+    try {
+      await api(`/api/runs/${id}/notes`, {method:"POST", body:JSON.stringify({kind:$("#nkind").value, severity:$("#nsev").value, text:$("#ntext").value.trim(), where:$("#nwhere").value.trim(), screenshot:$("#nshot").checked})});
+      $("#ntext").value = ""; $("#nwhere").value = ""; st.textContent = "Note added."; notesSig = ""; loadNotes();
+    } catch (err) { st.textContent = err.message; st.className = "status err"; }
+  };
+  drawForm();
+
   const tick = async () => {
+    loadNotes().catch(() => {});
     const d = await api("/api/runs/" + id);
     const r = d.run;
     $("#head").innerHTML = `<div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap">
@@ -259,7 +383,7 @@ async function runPage(id) {
       ["Average FPS", fmt(r.avg_fps, 1)], ["Lowest FPS", fmt(r.min_fps, 1)], ["Slowest process", r.max_process_ms ? fmt(r.max_process_ms, 1) + " ms" : "–"],
       ["CPU avg / peak", r.max_cores ? `${fmt(r.avg_cores, 1)} / ${fmt(r.max_cores, 1)} <span class="of">of ${r.cpus}</span>` : "–"],
       ["Peak RAM", r.max_mem_mb ? `${Math.round(r.max_mem_mb)} <span class="of">of ${r.memory_mb} MB</span>` : "–"],
-      ["Errors", `<span class="${r.errors ? "err" : ""}">${r.errors}</span>`], ["Warnings", `<span class="${r.warnings ? "warn" : ""}">${r.warnings}</span>`], ["Steps", r.steps],
+      ["Errors", `<span class="${r.errors ? "err" : ""}">${r.errors}</span>`], ["Warnings", `<span class="${r.warnings ? "warn" : ""}">${r.warnings}</span>`], ["Notes", `<a href="#fb" onclick="document.getElementById('fb').scrollIntoView();return false">${r.notes || 0}</a>`], ["Steps", r.steps],
     ].map(([k, v]) => `<div class="tile"><div class="k">${k}</div><div class="v num">${v}</div></div>`).join("");
 
     if (d.live_view && !liveShown) {

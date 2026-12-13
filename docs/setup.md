@@ -100,8 +100,9 @@ Runs render on the CPU. That's fine for checking behaviour. The GPU plan in
 
 ## What a run can reach
 
-Each run is a container in B.M.O's own Docker with all Linux capabilities dropped,
-`no-new-privileges`, a memory, CPU and process limit, and no folders from
-Unraid mounted. The project is copied in, never mounted. Runs can reach the
-network through `bmo` (the same as any container), which a game that
-downloads things needs. Locking runs off the LAN is a later step.
+Each run is a container (in Workshop, or standalone in B.M.O's own Docker)
+with all Linux capabilities dropped, `no-new-privileges`, a memory, CPU and
+process limit, and no folders from Unraid mounted. The project is copied in,
+never mounted. On Workshop, runs have **no network**: only loopback inside,
+and B.M.O reaches the runner through Workshop. Standalone, runs can still
+reach the network through `bmo`; locking those off the LAN is a later step.

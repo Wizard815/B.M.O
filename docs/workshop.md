@@ -65,7 +65,7 @@ Then `docker compose up -d --build` here.
 | "bmo may not use image bmo-runner:4.7.2" | The image glob doesn't match | `images=bmo-runner:*` |
 | "may keep a workspace N hours at most" | Workshop's `hours` is shorter than B.M.O's runs | Raise `hours`, or lower `BMO_MAX_LIFE` |
 | Run fails with "couldn't get the image" | The runner image isn't in Workshop's Docker | `./scripts/build-runner.sh` |
-| Run waits a long time in the queue | Workshop's budget is busy (other callers, or its busy-load wait) | Watch the benchboard's Workshop page; stop a run there |
+| Run waits a long time in the queue | Workshop's budget is busy (other callers, or its busy-load wait) | Watch L.A.B's (Live Argos Board) Workshop page; stop a run there |
 | "the project is ... over BMO_MAX_PROJECT_MB" | A big game | Raise `BMO_MAX_PROJECT_MB`, or test a smaller export |
 
 Runs have no network at all: B.M.O clones the repo itself and copies it in,
@@ -76,5 +76,5 @@ that needs the internet during a test won't get it. In the standalone setup
 ## Seeing B.M.O runs elsewhere
 
 Workshop's history keeps every B.M.O run, titled `B.M.O: <label> (<run id>)`.
-The labs benchboard's Workshop page tags them "Godot test" and, with
+The labs L.A.B (Live Argos Board) Workshop page tags them "Godot test" and, with
 `workshop: bmo_url:` set, links each one to its run on the Godot Dashboard.

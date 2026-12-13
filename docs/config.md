@@ -10,6 +10,10 @@ All settings are environment variables, usually in `.env`.
 | `BMO_PUBLIC_URL` | `http://localhost:8070` | Address used in dashboard links that tools return |
 | `BMO_ADDR` | `:8070` | Listen address |
 | `BMO_DATA` | `/data` | Database and screenshots |
+| `BMO_WORKSHOP_URL` | empty | Workshop's address. Set, runs go there and B.M.O uses no Docker of its own ([workshop.md](workshop.md)) |
+| `BMO_WORKSHOP_KEY` | (required with Workshop) | The key Workshop has as `WORKSHOP_KEY_BMO` |
+| `BMO_WORKSHOP_GPU` | empty | Workshop's GPU kind for `gpu: "nvidia"` runs (e.g. `p4`); empty = CPU runs only |
+| `BMO_MAX_PROJECT_MB` | `2048` | Biggest packed project B.M.O copies into Workshop |
 | `BMO_DOCKER_HOST` | `unix:///run/bmo-docker/docker.sock` in the image | B.M.O's own Docker, inside the same container |
 | `BMO_RUN_HOST` | Docker host name | Where the lab reaches a run's published ports |
 | `BMO_RUN_BIND` | empty (all) | Address run ports are published on inside B.M.O's own Docker |
@@ -32,7 +36,10 @@ All settings are environment variables, usually in `.env`.
 | `BMO_REPO_HOSTS` | empty (any) | Comma list of git hosts runs may clone from |
 | `BMO_GIT_TOKEN` | empty | Read-only token for private repos |
 | `BMO_GIT_TOKEN_HOSTS` | empty | Hosts the token is sent to; it is never sent anywhere else |
-| `BMO_GPU` | empty | `nvidia` allows GPU runs; see [gpu.md](gpu.md) |
+| `BMO_GPU` | empty | Standalone only: `nvidia` allows GPU runs; see [gpu.md](gpu.md) |
+
+The Docker settings (`BMO_DOCKER_HOST`, `BMO_RUN_HOST`, `BMO_RUN_BIND`,
+`BMO_RUN_NETWORK`, `BMO_DOCKER_MEMORY`) only matter standalone.
 
 The token goes in a one-off git header, never in a URL, and is scrubbed from
 error messages. Give B.M.O a read-only token: it only ever clones.

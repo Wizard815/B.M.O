@@ -90,6 +90,14 @@ func main() {
 		TotalMemoryMB: int64(envInt("BMO_TOTAL_MEMORY_MB", 8192)),
 		BusyLoad:      envFloat("BMO_BUSY_LOAD", 0.8),
 		FPSCap:        envInt("BMO_FPS_CAP", 60),
+
+		WorkshopURL:  env("BMO_WORKSHOP_URL", ""),
+		WorkshopKey:  env("BMO_WORKSHOP_KEY", ""),
+		WorkshopGPU:  env("BMO_WORKSHOP_GPU", ""),
+		MaxProjectMB: int64(envInt("BMO_MAX_PROJECT_MB", 2048)),
+	}
+	if cfg.UseWorkshop() && cfg.WorkshopKey == "" {
+		log.Fatal("BMO_WORKSHOP_URL is set but BMO_WORKSHOP_KEY isn't: give B.M.O the key Workshop has as WORKSHOP_KEY_BMO (see docs/workshop.md)")
 	}
 	if cfg.Token == "" && !cfg.Open {
 		log.Fatal("set BMO_TOKEN (a long random string). Agents send it as a Bearer token and you log in to the dashboard with it. BMO_OPEN=1 runs with no login, for a local demo only.")
@@ -108,21 +116,12 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	dk, err := docker.New(cfg.DockerHost)
-	if err != nil {
-		log.Fatal(err)
+	var dk lab.Docker
+	if cfg.UseWorkshop() {
+		log.Printf("runs go to Workshop at %s as caller bmo; B.M.O uses no Docker of its own", cfg.WorkshopURL)
+	} else {
+		dk = ownDocker(cfg.DockerHost)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	for i := 0; ; i++ {
-		if err := dk.Ping(ctx); err == nil {
-			break
-		} else if i == 19 {
-			log.Printf("Docker at %s is not answering (%v); runs will fail until it does", cfg.DockerHost, err)
-			break
-		}
-		time.Sleep(time.Second)
-	}
-	cancel()
 
 	m := lab.NewManager(cfg, db, dk)
 	rctx, rcancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -132,7 +131,7 @@ func main() {
 	srv := &http.Server{Addr: cfg.Addr, Handler: web.Handler(), ReadHeaderTimeout: 10 * time.Second}
 
 	go func() {
-		log.Printf("B.M.O on %s (dashboard %s, MCP %s/mcp, runner image %s)", cfg.Addr, cfg.PublicURL, strings.TrimRight(cfg.PublicURL, "/"), cfg.RunnerImage)
+		log.Printf("B.M.O on %s (dashboard %s, MCP %s/mcp, runner image %s, runs on %s)", cfg.Addr, cfg.PublicURL, strings.TrimRight(cfg.PublicURL, "/"), cfg.RunnerImage, m.RunsOn())
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			log.Fatal(err)
 		}
@@ -147,4 +146,24 @@ func main() {
 	sctx, scancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer scancel()
 	_ = srv.Shutdown(sctx)
+}
+
+// ownDocker connects to B.M.O's own Docker (standalone mode, no Workshop).
+func ownDocker(host string) lab.Docker {
+	dk, err := docker.New(host)
+	if err != nil {
+		log.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	for i := 0; ; i++ {
+		if err := dk.Ping(ctx); err == nil {
+			break
+		} else if i == 19 {
+			log.Printf("Docker at %s is not answering (%v); runs will fail until it does", host, err)
+			break
+		}
+		time.Sleep(time.Second)
+	}
+	return dk
 }

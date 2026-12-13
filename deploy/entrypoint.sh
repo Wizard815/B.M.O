@@ -1,8 +1,14 @@
 #!/bin/sh
-# B.M.O in one container: its own rootless Docker (where test runs live) and
-# the lab, both as the unprivileged user rootless (uid 1000). If either stops,
+# B.M.O in one container. With BMO_WORKSHOP_URL set (the normal setup), runs
+# go to Workshop and only the lab starts. Standalone, it is its own rootless
+# Docker (where test runs live) and the lab, both as the unprivileged user
+# rootless (uid 1000). If either stops,
 # the other is stopped and the container exits, so Docker restarts both.
 set -u
+# Connected to Workshop, runs live there: no Docker of our own.
+if [ -n "${BMO_WORKSHOP_URL:-}" ]; then
+  exec /usr/local/bin/bmo "$@"
+fi
 dockerd-entrypoint.sh --host="unix://$XDG_RUNTIME_DIR/docker.sock" &
 docker_pid=$!
 trap 'kill -TERM "$docker_pid" ${lab_pid:+"$lab_pid"} 2>/dev/null' TERM INT

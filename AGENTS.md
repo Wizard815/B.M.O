@@ -1,7 +1,8 @@
 # B.M.O agent guide
 
 B.M.O is a shared Godot test lab: a Go service (`cmd/bmo`) that starts
-throwaway run containers in its own rootless Docker, passes MCP tool calls to
+throwaway run containers on Workshop (as the caller `bmo`; standalone: its
+own rootless Docker), passes MCP tool calls to
 Godot MCP Runtime inside them, records everything, and serves the Godot
 Dashboard. Go 1.24, one module, no build step for the page
 (`internal/lab/page.html` is embedded).
@@ -10,7 +11,7 @@ Dashboard. Go 1.24, one module, no build step for the page
 | --- | --- |
 | `cmd/bmo` | the lab: config from `BMO_*`, startup, shutdown |
 | `cmd/bmo-runner` | runs inside each run container: display, noVNC, import, MCP Runtime |
-| `internal/lab` | run manager, MCP endpoint, API, dashboard, login |
+| `internal/lab` | run manager, MCP endpoint, API, dashboard, login; where runs live: `host.go` (own Docker), `workshop.go` (Workshop) |
 | `internal/runner` | project prep (probe autoload, file log), log and probe feeds, runner API |
 | `internal/docker` | minimal Docker Engine API client |
 | `internal/store` | SQLite: runs, steps, logs, samples, CPU and memory readings |
@@ -19,8 +20,12 @@ Dashboard. Go 1.24, one module, no build step for the page
 
 ## Rules
 
-- **Runs never touch Unraid's Docker.** The lab talks only to its own rootless Docker inside the `bmo` container.
-  Never mount the host socket or host folders into runs.
+- **Runs never touch Unraid's Docker.** Runs go to Workshop (its own Docker,
+  B.M.O's key and limits), or standalone to B.M.O's own rootless Docker inside
+  the `bmo` container. Never mount the host socket or host folders into runs.
+- **Workshop's key stays with B.M.O.** Runner and live-view requests go
+  through Workshop's port proxy with `BMO_WORKSHOP_KEY`; the browser's login
+  never goes to Workshop, and Workshop never passes the key to a run.
 - **Runs stay locked down:** all capabilities dropped, `no-new-privileges`,
   memory, CPU and process limits, project copied in (never mounted).
 - **The run picks the project.** `projectPath` is forced by the runner; the

@@ -67,6 +67,15 @@ func main() {
 	signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT)
 
 	go func() {
+		// On Workshop the container starts before B.M.O copies the project
+		// in, so the runner waits for B.M.O's go-ahead file.
+		if os.Getenv("BMO_WAIT_PROJECT") == "1" {
+			srv.SetState("waiting for the project", "")
+			if !waitFor(filepath.Join(work, ".bmo-go"), 30*time.Minute) {
+				fail("B.M.O didn't copy the project in within 30 minutes")
+				return
+			}
+		}
 		root := filepath.Join(work, "project")
 		if _, err := os.Stat(root); os.IsNotExist(err) {
 			w.Note("runner", "no project was copied in; using the built-in demo game")
@@ -194,4 +203,16 @@ func copyDir(src, dst string) error {
 		}
 		return os.WriteFile(target, b, 0o644)
 	})
+}
+
+// waitFor waits until a file exists.
+func waitFor(p string, max time.Duration) bool {
+	end := time.Now().Add(max)
+	for time.Now().Before(end) {
+		if _, err := os.Stat(p); err == nil {
+			return true
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
+	return false
 }

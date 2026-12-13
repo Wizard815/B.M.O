@@ -24,10 +24,10 @@ You, in a browser ────────────────────�
                                           │  shared MCP endpoint, run manager,
                                           │  Godot Dashboard, SQLite run store
                                           │
-                                          ▼ starts and removes run containers
-                               its own rootless Docker, in the same container
+                                          ▼ asks for one workspace per run (key bmo)
+                               Workshop (:8175): queue, limits, history, its own Docker
                                  ├─ run: Godot + Xvfb + noVNC + MCP Runtime
-                                 └─ run: ...            (deleted when done)
+                                 └─ run: ...            (closed when done)
 Overseer ── reads /api/runs with a read-only token
 ```
 
@@ -40,17 +40,19 @@ Overseer ── reads /api/runs with a read-only token
   keeps Godot MCP Runtime going.
 - `runner/`: the runner image, the probe and a small demo game.
 
-B.M.O is one container: the lab and its own rootless Docker run inside it.
-The lab only talks to that inner Docker, never to Unraid's Docker socket, so a
-run cannot see or touch your other containers.
+Workshop runs the containers: B.M.O is a caller there with its own key and
+limits, and reaches each run's runner and live view through Workshop
+([docs/workshop.md](docs/workshop.md)). Runs never touch Unraid's Docker.
+Without Workshop, B.M.O can still run standalone with its own rootless Docker
+inside its container (`docker-compose.standalone.yml`).
 
 ## Quick start (Unraid)
 
 ```bash
 git clone https://github.com/Wizard815/B.M.O && cd B.M.O
-cp .env.example .env          # set BMO_TOKEN: openssl rand -hex 32
+cp .env.example .env          # set BMO_TOKEN, BMO_WORKSHOP_URL, BMO_WORKSHOP_KEY
+./scripts/build-runner.sh     # builds the runner image inside Workshop's Docker
 docker compose up -d
-./scripts/build-runner.sh     # builds the runner image inside B.M.O's own Docker
 ```
 
 Open `http://<unraid>:8070`, sign in with `BMO_TOKEN`, and press **Start run**
@@ -59,6 +61,7 @@ with no repo to try the demo game. Then connect an agent: see
 
 ## Docs
 
+- [docs/workshop.md](docs/workshop.md): runs on Workshop (the key, the limits, what goes wrong)
 - [docs/setup.md](docs/setup.md): install, update, Godot versions, what goes wrong
 - [docs/agents.md](docs/agents.md): connect Hermes, Claude Code, Studio and Forgejo CI
 - [docs/config.md](docs/config.md): every `BMO_*` setting

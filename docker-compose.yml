@@ -1,40 +1,29 @@
-# B.M.O on Unraid: ONE container, the lab and its own rootless Docker where
-# test runs live. Runs never see or touch Unraid's Docker.
-#   cp .env.example .env   (set BMO_TOKEN at least)
+# B.M.O on Unraid, connected to Workshop (the normal setup): runs go to
+# Workshop as the caller bmo, so B.M.O is just the lab. No Docker of its own,
+# no privileged mode. Workshop needs WORKSHOP_KEY_BMO and WORKSHOP_LIMITS_BMO
+# (see docs/workshop.md) and the runner image (./scripts/build-runner.sh).
+#   cp .env.example .env   (set BMO_TOKEN, BMO_WORKSHOP_URL, BMO_WORKSHOP_KEY)
 #   docker compose up -d --build
-#   ./scripts/build-runner.sh   (builds the runner image inside B.M.O's Docker)
 # Dashboard: http://<unraid>:8070   MCP for agents: http://<unraid>:8070/mcp
+# Without Workshop: docker compose -f docker-compose.standalone.yml up -d --build
 services:
   bmo:
     build: .
     image: bmo:latest
     container_name: bmo
     restart: unless-stopped
-    privileged: true # rootless dockerd still needs it to set up its user namespace
-    devices:
-      - /dev/net/tun
     ports:
       - "${BMO_PORT:-8070}:8070"
     env_file: .env
-    # Every run lives inside this container, so these caps hold for all runs
-    # together: tests can't take more than this from the rest of the server,
-    # and they give way when something else needs the CPU, disk or memory.
-    cpus: ${BMO_TOTAL_CPUS:-4}
-    mem_limit: ${BMO_DOCKER_MEMORY:-10g}
-    cpu_shares: 256      # a quarter of a normal container's CPU weight
-    blkio_config:
-      weight: 100        # low disk priority
-    oom_score_adj: 500   # if memory runs out, the kernel kills tests first
-    # Keep tests off the cores your other containers use, e.g. "12-19":
-    # cpuset: "12-19"
+    # The runs live in Workshop and count against its limits; the lab itself is small.
+    cpus: 1
+    mem_limit: 512m
     volumes:
       - bmo-data:/data
-      - bmo-docker-data:/home/rootless/.local/share/docker   # runner image and runs
     networks: [default, ai_net]
 
 volumes:
   bmo-data:
-  bmo-docker-data:
 
 networks:
   ai_net:

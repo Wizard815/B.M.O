@@ -13,12 +13,18 @@
    Set `BMO_TOKEN` to a long random string (`openssl rand -hex 32`) and
    `BMO_PUBLIC_URL` to the address you open it at.
 
-2. Start it: `docker compose up -d --build`. This starts one container, `bmo`:
-   the lab (port 8070) and its own rootless Docker inside it. The compose file joins `bmo` to
+   Give Workshop a `bmo` caller and set `BMO_WORKSHOP_URL` and
+   `BMO_WORKSHOP_KEY` ([workshop.md](workshop.md)).
+
+2. Start it: `docker compose up -d --build`. This starts one small container,
+   `bmo` (port 8070); the runs live in Workshop. (Standalone, without
+   Workshop: `docker compose -f docker-compose.standalone.yml up -d --build`
+   starts the lab with its own rootless Docker inside.) The compose file joins `bmo` to
    `ai_net` too, so Hermes Studio and other apps there can reach it as
    `http://bmo:8070`.
 
-3. Build the runner image inside B.M.O's own Docker: `./scripts/build-runner.sh`.
+3. Build the runner image inside Workshop's Docker: `./scripts/build-runner.sh`
+   (standalone: `BMO_TARGET=bmo ./scripts/build-runner.sh`).
    It downloads Godot and Godot MCP Runtime, so it takes a few minutes the
    first time.
 

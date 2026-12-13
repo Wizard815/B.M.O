@@ -244,13 +244,25 @@ func (w *Web) vnc(rw http.ResponseWriter, r *http.Request) {
 	p := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(u)
-			pr.Out.URL.Path = strings.TrimPrefix(pr.In.URL.Path, prefix)
-			if pr.Out.URL.Path == "" {
-				pr.Out.URL.Path = "/"
+			rest := strings.TrimPrefix(pr.In.URL.Path, prefix)
+			if rest == "" {
+				rest = "/"
 			}
+			// Workshop's address has a path (/api/runs/<id>/port/6080).
+			pr.Out.URL.Path = strings.TrimRight(u.Path, "/") + rest
 			pr.Out.URL.RawPath = ""
 			pr.Out.Header.Del("Cookie")
 			pr.Out.Header.Del("Authorization")
+			pr.Out.Host = u.Host
+			// On Workshop the live view goes through its port proxy, which
+			// needs B.M.O's Workshop key (never the browser's login).
+			w.M.AuthRun(pr.Out.Header)
+		},
+		ModifyResponse: func(resp *http.Response) error {
+			// B.M.O's own headers decide framing for its dashboard.
+			resp.Header.Del("X-Frame-Options")
+			resp.Header.Del("Referrer-Policy")
+			return nil
 		},
 	}
 	p.ServeHTTP(rw, r)

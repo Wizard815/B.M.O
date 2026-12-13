@@ -11,7 +11,7 @@ frame rates.
 1. An agent (or you) starts a run on B.M.O, as before.
 2. B.M.O clones the repo, then asks Workshop for a workspace from the
    `bmo-runner` image, with the run's CPUs and memory, `ports: [7070, 6080]`
-   (the runner API and the noVNC live view) and `network: true`.
+   (the runner API and the noVNC live view) and `network: false`.
 3. Workshop may queue it until there is room. The dashboard shows "waiting in
    Workshop's queue".
 4. When the workspace is ready, B.M.O copies the project in (a `.tar.gz` in
@@ -33,7 +33,7 @@ In Workshop's `.env`:
 
 ```bash
 WORKSHOP_KEY_BMO=<openssl rand -hex 32>
-WORKSHOP_LIMITS_BMO=cpus=4,memory_mb=8192,minutes=20,runs=3,workspaces=3,hours=2,network=on,ports=on,images=bmo-runner:*,backends=local
+WORKSHOP_LIMITS_BMO=cpus=4,memory_mb=8192,minutes=20,runs=3,workspaces=3,hours=2,network=off,ports=on,images=bmo-runner:*,backends=local
 ```
 
 `runs` and `workspaces` should be at least `BMO_MAX_RUNS`. `cpus` and
@@ -68,8 +68,10 @@ Then `docker compose up -d --build` here.
 | Run waits a long time in the queue | Workshop's budget is busy (other callers, or its busy-load wait) | Watch the benchboard's Workshop page; stop a run there |
 | "the project is ... over BMO_MAX_PROJECT_MB" | A big game | Raise `BMO_MAX_PROJECT_MB`, or test a smaller export |
 
-Runs reach the network (as they did before Workshop). Workshop has no LAN
-filter yet.
+Runs have no network at all: B.M.O clones the repo itself and copies it in,
+and Workshop reaches the runner's ports through exec, not a network. A game
+that needs the internet during a test won't get it. In the standalone setup
+(`docker-compose.standalone.yml`) runs still reach the network.
 
 ## Seeing B.M.O runs elsewhere
 

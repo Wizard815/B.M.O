@@ -130,9 +130,11 @@ func (h *workshopHost) request(r store.Run, env []string) map[string]any {
 		"keep":      true,
 		"hours":     hours,
 		"minutes":   15, // for the setup: starting the runner
-		"network":   true,
-		"ports":     []int{runnerPort, vncPort},
-		"env":       envMap,
+		// Off: Workshop reaches the ports through exec, and a Godot test
+		// needs nothing from the network once the project is copied in.
+		"network": false,
+		"ports":   []int{runnerPort, vncPort},
+		"env":     envMap,
 		// The runner's output goes to the container log, which Workshop keeps.
 		"setup": "bmo-runner &",
 	}

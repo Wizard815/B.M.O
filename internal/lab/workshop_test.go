@@ -171,7 +171,7 @@ func TestLab_RunsGoToWorkshop(t *testing.T) {
 	f.mu.Unlock()
 	env, _ := req["env"].(map[string]any)
 	ports, _ := json.Marshal(req["ports"])
-	if req["image"] != "bmo-runner:4.7.2" || req["keep"] != true || req["network"] != true || req["gpu"] != "none" ||
+	if req["image"] != "bmo-runner:4.7.2" || req["keep"] != true || req["network"] != false || req["gpu"] != "none" ||
 		req["cpus"] != 2.0 || req["memory_mb"] != 4096.0 || string(ports) != "[7070,6080]" || req["hours"] != 1.3 {
 		t.Fatalf("workspace request: %v", req)
 	}

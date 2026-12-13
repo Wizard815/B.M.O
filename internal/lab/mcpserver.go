@@ -425,6 +425,26 @@ func (s *MCPServer) call(ctx context.Context, ss *session, name string, rawArgs 
 		}
 		return textResult(map[string]any{"file": "bmo/replays/" + ReplayName(nt), "script": src,
 			"next": "Commit this file to the game. Every playtest plays it back and files the problem again while it's still there."})
+	case "bmo_scan":
+		id, err := s.runFor(ss, args)
+		if err != nil {
+			return errResult("%v", err)
+		}
+		res, err := s.M.Scan(ctx, id)
+		if err != nil {
+			return errResult("%v", err)
+		}
+		return textResult(res)
+	case "bmo_todo_to_test":
+		var todo, name string
+		_ = json.Unmarshal(args["todo"], &todo)
+		_ = json.Unmarshal(args["name"], &name)
+		src, err := TodoScript(todo, name)
+		if err != nil {
+			return errResult("%v", err)
+		}
+		return textResult(map[string]any{"file": "bmo/tests/" + TestName(name), "script": src,
+			"next": "Commit this file to the game. Every playtest runs it on a fresh start and files a note when a step fails."})
 	case "bmo_feedback":
 		id, err := s.runFor(ss, args)
 		if err != nil {

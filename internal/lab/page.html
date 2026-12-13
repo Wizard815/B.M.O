@@ -284,6 +284,22 @@ async function runPage(id) {
 
   /* playtest + feedback */
   let level = "basic", kinds = [], notesSig = "", ptRunning = false;
+  let scanned = null;
+  const keys = ["Left","Right","Up","Down","Space","Enter","Escape","W","A","S","D","E","Q","Shift"];
+  const qt = s => /[\s"]/.test(s) ? JSON.stringify(s) : s;
+  const values = sc => [...(sc.health || []), ...(sc.resources || [])].map(h => `${h.name}:${h.prop}`);
+  const verbs = {
+    click: {label:"Click a button", what:"Button", whatHint:"Start", pick: sc => (sc.buttons || []).map(b => b.text || b.name), line: w => `click ${qt(w)}`},
+    press: {label:"Press a key or action", what:"Key or action", whatHint:"Space or jump", pick: sc => [...(sc.actions || []), ...keys], line: w => `press ${w}`},
+    hold: {label:"Hold a key or action", what:"Key or action", whatHint:"Right", val:"Seconds", valHint:"2", pick: sc => [...(sc.actions || []), ...keys], line: (w, x) => `hold ${w} ${x}`},
+    wait: {label:"Wait", val:"Seconds", valHint:"1", line: (w, x) => `wait ${x}`},
+    type: {label:"Type text", val:"Text", valHint:"my name", line: (w, x) => `type ${x}`},
+    see: {label:"Text should show", val:"Text", valHint:"Level 1", line: (w, x) => `see ${x}`},
+    check: {label:"Check a value", what:"Node:property", whatHint:"Player:health", val:"Should be", valHint:"== 100", pick: values, line: (w, x) => `check ${w} ${/^(==|!=|<=|>=|<|>|=)/.test(x) ? x : "== " + x}`},
+    clickat: {label:"Click a spot", val:"x y", valHint:"480 270", line: (w, x) => `click at ${x}`},
+    mash: {label:"Mash buttons", val:"Seconds", valHint:"10", line: (w, x) => `mash ${x}`},
+    shot: {label:"Take a screenshot", line: () => "shot"},
+  };
   const what = {
     basic: "Starts the game, looks at the first screen, presses every button and mashes keys and clicks. Finds errors, crashes, dead buttons, early deaths and frame-rate drops.",
     todo: "Your steps, one a line, run in order. A step that doesn't work becomes a note.",
@@ -291,6 +307,7 @@ async function runPage(id) {
     agent: "An agent (Hermes, Claude Code) plays the game over MCP like a first-time player and files notes in its own words. Ask it with the playtest prompt below.",
   };
   const drawForm = () => {
+    const keep = {todo: $("#pttodo")?.value, script: $("#ptscript")?.value, tname: $("#tname")?.value};
     $("#ptwhat").textContent = what[level];
     document.querySelectorAll("[data-level]").forEach(b => b.setAttribute("aria-pressed", b.dataset.level === level));
     const secs = `<div><label for="ptsec">Mash buttons for (seconds)</label><input id="ptsec" type="number" min="3" max="120" value="20"></div>`;
@@ -304,10 +321,61 @@ async function runPage(id) {
       <details style="margin-top:10px"><summary>Your own playtest script (optional)</summary>
       <label for="ptscript">GDScript with func play(bot). Leave empty to use the game's bmo/playtest.gd, if it has one.</label>
       <textarea id="ptscript" spellcheck="false" placeholder="extends RefCounted&#10;&#10;func play(bot) -> void:&#10;&#9;await bot.hold(&quot;Right&quot;, 2.0)&#10;&#9;var p = bot.player()&#10;&#9;bot.expect(p.position.x > 600, &quot;cramped&quot;, &quot;couldn't walk past the first wall&quot;)"></textarea></details>`;
-    if (level === "todo") $("#ptform").innerHTML = `<label for="pttodo">Steps, one a line</label>
+    if (level === "todo") {
+      $("#ptform").innerHTML = `<details open class="builder"><summary>Build steps by picking (optional)</summary>
+        <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(170px,1fr));align-items:end;margin-top:8px">
+          <div><button type="button" id="bscan" title="B.M.O looks at the running game and lists its buttons, keys and values">Look at the game</button></div>
+          <div><label for="bverb">Step</label><select id="bverb">${Object.entries(verbs).map(([k, v]) => `<option value="${k}">${esc(v.label)}</option>`).join("")}</select></div>
+          <div><label for="bwhat" id="bwhatl">What</label><input id="bwhat" list="bwhatlist" autocomplete="off"><datalist id="bwhatlist"></datalist></div>
+          <div><label for="bval" id="bvall">Value</label><input id="bval" autocomplete="off"></div>
+          <div><button type="button" id="badd">Add step</button></div>
+        </div>
+        <p id="bst" class="status" role="status" aria-live="polite"></p></details>
+      <label for="pttodo">Steps, one a line</label>
       <textarea id="pttodo" spellcheck="false" placeholder="click Start&#10;hold Right 2&#10;press Space&#10;see Level 1&#10;check Player:health == 100&#10;mash 10&#10;shot"></textarea>
       <p class="muted" style="font-size:13px">Steps: click &lt;button&gt;, press &lt;key or action&gt;, hold &lt;key&gt; &lt;seconds&gt;, wait &lt;seconds&gt;, type &lt;text&gt;, click at &lt;x&gt; &lt;y&gt;, see &lt;text&gt;, check &lt;node&gt;:&lt;property&gt; == &lt;value&gt;, mash &lt;seconds&gt;, shot. List dashes and [ ] boxes are fine.</p>
-      <div style="margin-top:8px">${go.replace(/<\/?div>/g, "")}</div>`;
+      <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(170px,1fr));align-items:end;margin-top:8px">
+        <div>${go.replace(/<\/?div>/g, "")}</div>
+        <div><label for="tname">Test name</label><input id="tname" placeholder="start_and_walk"></div>
+        <div><button type="button" id="tsave" title="A GDScript file for the game's bmo/tests/ folder: every playtest runs these steps">Save as game test</button></div>
+      </div>`;
+      const fillWhat = () => {
+        const v = verbs[$("#bverb").value];
+        $("#bwhatl").textContent = v.what || "What"; $("#bvall").textContent = v.val || "Value";
+        $("#bwhat").disabled = !v.what; $("#bval").disabled = !v.val;
+        $("#bwhat").placeholder = v.whatHint || ""; $("#bval").placeholder = v.valHint || "";
+        const list = scanned ? (v.pick ? v.pick(scanned) : []) : [];
+        $("#bwhatlist").innerHTML = list.map(x => `<option value="${esc(x)}">`).join("");
+      };
+      $("#bverb").onchange = fillWhat; fillWhat();
+      $("#bscan").onclick = async () => {
+        const st = $("#bst"); st.className = "status"; st.textContent = "Looking at the game…"; $("#bscan").disabled = true;
+        try {
+          scanned = await api(`/api/runs/${id}/scan`);
+          const n = (scanned.buttons || []).length, a = (scanned.actions || []).length, h = (scanned.health || []).length + (scanned.resources || []).length;
+          st.textContent = `Found ${n} ${n === 1 ? "button" : "buttons"}, ${a} input ${a === 1 ? "action" : "actions"}, ${h} ${h === 1 ? "value" : "values"} to check${scanned.player && scanned.player.name ? `, player ${scanned.player.name}` : ", no player"}. Pick from the What box.`;
+          fillWhat();
+        } catch (err) { st.textContent = err.message; st.className = "status err"; }
+        $("#bscan").disabled = false;
+      };
+      $("#badd").onclick = () => {
+        const v = verbs[$("#bverb").value], w = $("#bwhat").value.trim(), x = $("#bval").value.trim(), st = $("#bst");
+        if ((v.what && !w) || (v.val && !x && !v.valOptional)) { st.className = "status err"; st.textContent = `Fill in ${!w && v.what ? v.what : v.val} first.`; return; }
+        const line = v.line(w, x);
+        const ta = $("#pttodo"); ta.value = (ta.value && !ta.value.endsWith("\n") ? ta.value + "\n" : ta.value) + line + "\n";
+        st.className = "status"; st.textContent = `Added: ${line}`; $("#bwhat").value = ""; $("#bval").value = "";
+      };
+      $("#tsave").onclick = async () => {
+        const st = $("#ptst"); st.className = "status";
+        try {
+          const r = await fetch("/api/todo.gd", {method:"POST", credentials:"same-origin", headers:{"Content-Type":"application/json"}, body:JSON.stringify({todo:$("#pttodo").value, name:$("#tname").value.trim()})});
+          if (!r.ok) throw new Error((await r.text()).trim());
+          const name = (r.headers.get("Content-Disposition") || "").match(/filename="([^"]+)"/)?.[1] || "my_test.gd";
+          const a = document.createElement("a"); a.href = URL.createObjectURL(await r.blob()); a.download = name; a.click(); URL.revokeObjectURL(a.href);
+          st.textContent = `Saved ${name}. Put it in the game's bmo/tests/ folder and every playtest runs it.`;
+        } catch (err) { st.textContent = err.message; st.className = "status err"; }
+      };
+    }
     if (level === "agent") {
       const prompt = `Playtest run ${id} in B.M.O: call bmo_use_run with run_id ${id}, then follow B.M.O's "playtest" prompt. Goals: play the first few minutes like a new player and try every button.`;
       $("#ptform").innerHTML = `<p style="margin:0 0 6px">Connect the agent to <b>${esc(info ? info.mcp_url : "/mcp")}</b> with BMO_TOKEN, then send it this (or pick the <b>playtest</b> prompt in its MCP menu):</p>
@@ -315,6 +383,9 @@ async function runPage(id) {
         <div style="margin-top:8px"><button type="button" id="ptcopy">Copy message</button></div>`;
       $("#ptcopy").onclick = async () => { try { await navigator.clipboard.writeText($("#ptprompt").value); $("#ptst").textContent = "Copied. Paste it to the agent."; } catch { $("#ptprompt").select(); $("#ptst").textContent = "Select the text and copy it."; } };
     }
+    if (keep.todo && $("#pttodo")) $("#pttodo").value = keep.todo;
+    if (keep.script && $("#ptscript")) $("#ptscript").value = keep.script;
+    if (keep.tname && $("#tname")) $("#tname").value = keep.tname;
     if ($("#ptgo")) { $("#ptgo").disabled = ptRunning; $("#ptgo").onclick = runPlaytest; }
   };
   document.querySelectorAll("[data-level]").forEach(b => b.onclick = () => { level = b.dataset.level; drawForm(); });
@@ -349,7 +420,8 @@ async function runPage(id) {
     notesSig = sig;
     $("#fbcount").textContent = d.notes.length ? `· ${d.notes.length}` : "";
     const c = d.compare;
-    const cmp = c ? `<p class="kv" style="margin:0 0 6px"><span>Since <a href="#/runs/${esc(c.previous)}">the last run of this game</a>: <b>${c.new.length}</b> new</span><span><b>${c.gone.length}</b> gone</span>${c.gone.length ? `<span title="${esc(c.gone.join("\n"))}">gone: ${esc(c.gone.slice(0,3).join("; "))}${c.gone.length > 3 ? "…" : ""}</span>` : ""}</p>` : "";
+    const zipLink = d.notes.some(n => n.repro) ? `<p style="margin:0 0 8px"><a class="btn" href="/api/runs/${id}/replays.zip" download title="Every replay test on this run, ready to unzip into the game">All replay tests (.zip)</a></p>` : "";
+    const cmp = zipLink + (c ? `<p class="kv" style="margin:0 0 6px"><span>Since <a href="#/runs/${esc(c.previous)}">the last run of this game</a>: <b>${c.new.length}</b> new</span><span><b>${c.gone.length}</b> gone</span>${c.gone.length ? `<span title="${esc(c.gone.join("\n"))}">gone: ${esc(c.gone.slice(0,3).join("; "))}${c.gone.length > 3 ? "…" : ""}</span>` : ""}</p>` : "");
     const isNew = new Set(c ? c.new : []);
     if (!d.notes.length) { $("#notes").innerHTML = cmp + `<p class="muted">No feedback yet. Run a playtest, add a note, or let an agent play.</p>`; return; }
     const label = Object.fromEntries(d.kinds.map(k => [k.name, k.label]));

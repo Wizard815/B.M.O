@@ -4,6 +4,8 @@ extends RefCounted
 
 func play(bot) -> void:
 	var main = bot.node("Main")
+	if main == null:
+		return # another scene is running (e.g. platformer.tscn)
 	for i in 3:
 		var before: int = main.health
 		await bot.click("Take a hit")

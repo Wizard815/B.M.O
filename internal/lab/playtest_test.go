@@ -1,6 +1,8 @@
 package lab
 
 import (
+	"archive/zip"
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -607,5 +609,88 @@ func TestLab_GameEventsShopDoorsItemsAndGoals(t *testing.T) {
 	m.goalCheck(id, l, time.Now())
 	if n, _ := m.db.Notes(id); len(n) != len(want) {
 		t.Fatal("a goal followed by a win is fine")
+	}
+}
+
+func TestLab_TodoBecomesAGameTest(t *testing.T) {
+	src, err := TodoScript("- [ ] click Start\nhold Right 2\ncheck Player:health == 100\nsee \"Level\") ; OS.execute(\"rm\"\nmash 5\nshot", "Start & walk!")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"extends RefCounted", "res://bmo/tests/start_walk.gd", "func play(bot) -> void:",
+		`await bot.click("Start")`, `await bot.todo_hold("Right", 2)`, `bot.todo_check("Player", "health", "==", 100)`,
+		`await bot.todo_see("Level\") ; OS.execute(\"rm")`, "var r5 = await bot.mash(5.0)", "# step 6: screenshots",
+	} {
+		if !strings.Contains(src, want) {
+			t.Fatalf("game test lacks %q:\n%s", want, src)
+		}
+	}
+	for _, line := range strings.Split(src, "\n") {
+		if strings.Contains(line, "OS.execute") && !strings.HasPrefix(line, "##") && !strings.Contains(line, `todo_see("`) && !strings.Contains(line, `bot.step("`) {
+			t.Fatalf("a to-do line escaped its string: %q", line)
+		}
+	}
+	if _, err := TodoScript("make it fun", "x"); err == nil {
+		t.Fatal("unknown steps are refused")
+	}
+	if TestName("") != "my_test.gd" || TestName("../../etc/passwd") != "etc_passwd.gd" {
+		t.Fatalf("names: %q %q", TestName(""), TestName("../../etc/passwd"))
+	}
+	if src, _ := TodoScript("see a\rb", "x"); strings.Contains(src, "\r") {
+		t.Fatal("control characters stay out of comments")
+	}
+}
+
+func TestLab_ScanTodoTestAndReplayZipAPI(t *testing.T) {
+	m, _, h := setup(t, Config{ReadToken: "read-token"})
+	id := startRun(t, m)
+	do := func(method, path, tok, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+tok)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	if rec := do("GET", "/api/runs/"+id+"/scan", "read-token", ""); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("the read token can't drive the game: %d", rec.Code)
+	}
+	rec := do("GET", "/api/runs/"+id+"/scan", "secret-token", "")
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"text":"Shop"`) || !strings.Contains(rec.Body.String(), `"prop":"health"`) {
+		t.Fatalf("scan: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = do("POST", "/api/todo.gd", "secret-token", `{"todo":"click Shop\ncheck Main:health == 100","name":"shop"}`)
+	if rec.Code != 200 || !strings.Contains(rec.Header().Get("Content-Disposition"), `filename="shop.gd"`) || !strings.Contains(rec.Body.String(), `await bot.click("Shop")`) {
+		t.Fatalf("todo.gd: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := do("POST", "/api/todo.gd", "secret-token", `{"todo":"dance"}`); rec.Code != 400 {
+		t.Fatalf("bad steps: %d", rec.Code)
+	}
+	if rec := do("GET", "/api/runs/"+id+"/replays.zip", "read-token", ""); rec.Code != 404 {
+		t.Fatalf("no replays yet: %d", rec.Code)
+	}
+	waitPlaytest(t, m, id, PlaytestRequest{Level: "basic", Seconds: 3})
+	rec = do("GET", "/api/runs/"+id+"/replays.zip", "read-token", "")
+	if rec.Code != 200 {
+		t.Fatalf("replays.zip: %d %s", rec.Code, rec.Body.String())
+	}
+	zr, err := zip.NewReader(bytes.NewReader(rec.Body.Bytes()), int64(rec.Body.Len()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(zr.File) < 2 || !strings.HasPrefix(zr.File[0].Name, "bmo/replays/") {
+		t.Fatalf("zip files: %d %v", len(zr.File), zr.File)
+	}
+	c := &mcpClient{t: t, h: h, token: "secret-token"}
+	c.rpc("initialize", map[string]any{"clientInfo": map[string]string{"name": "hermes"}})
+	if r := c.call("bmo_scan", map[string]any{"run_id": id}); r.IsError || !strings.Contains(r.Content[0].Text, "Shop") {
+		t.Fatalf("bmo_scan: %+v", r)
+	}
+	r := c.call("bmo_todo_to_test", map[string]any{"todo": "click Shop", "name": "shop"})
+	if r.IsError || !strings.Contains(r.Content[0].Text, "bmo/tests/shop.gd") {
+		t.Fatalf("bmo_todo_to_test: %+v", r)
+	}
+	if r := c.call("bmo_todo_to_test", map[string]any{"todo": "win the game"}); !r.IsError {
+		t.Fatal("unknown steps are refused over MCP")
 	}
 }

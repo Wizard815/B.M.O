@@ -64,6 +64,8 @@ func play(bot) -> void:
 
 The bot has: click(name), click_at(x, y), press(key_or_action), hold(key_or_action, seconds), type_text(text), wait(seconds), see(text), node(path_or_name), player(), fps(), secs(), replay(trace), tree (the SceneTree), expect(ok, kind, text) and note(kind, text, where). Kinds: ` + kindNames() + `. A test has about 100 seconds.
 
+Before writing, start a run and call bmo_scan to see the real button texts, input actions, player node and values (health, coins...) so the test uses names that exist. Simple click-and-check tests can also be written as a to-do list and turned into a file with bmo_todo_to_test.
+
 Write the text of each expect the way a playtester would say it went wrong. Test what the game promises: the first room can be crossed, the shop takes money right, a hit takes the right health, the menus have a way back, the boss can be beaten.
 
 Also print one line when things happen, so B.M.O can check the numbers itself (outside B.M.O it's only a log line):
@@ -176,6 +178,21 @@ func LabTools() []mcp.Tool {
 			Description: "Turn a note's recorded inputs into a replay test: a GDScript file for the game's bmo/replays/ folder. Every playtest plays it back and files the problem again while it's still there. " +
 				"Notes from button presses and mashing have recorded inputs.",
 			InputSchema: obj(map[string]any{"run_id": runIDProp, "note": map[string]any{"type": "integer", "description": "The note number (#n in bmo_feedback)."}}, "note"),
+		},
+		{
+			Name: "bmo_scan",
+			Description: "Look at the running game without playing it: its buttons (text, path, whether anything is connected), input actions, the player node, health and resource values (ammo, coins...) and the game's own bmo/ tests. " +
+				"Use it to pick real names before writing a to-do list or a bmo/tests script.",
+			InputSchema: obj(map[string]any{"run_id": runIDProp}),
+		},
+		{
+			Name: "bmo_todo_to_test",
+			Description: "Turn a to-do list (the same steps as a todo playtest) into a game test file for bmo/tests/. Commit it to the game and every playtest runs it. " +
+				"Steps: " + todoHelp + ".",
+			InputSchema: obj(map[string]any{
+				"todo": str("The steps, one a line, e.g. \"click Start\\nhold Right 2\\ncheck Player:health == 100\"."),
+				"name": str("The test's name, e.g. \"start_and_walk\". It becomes bmo/tests/<name>.gd."),
+			}, "todo"),
 		},
 		{
 			Name: "bmo_note",

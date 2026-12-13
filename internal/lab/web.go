@@ -1,6 +1,7 @@
 package lab
 
 import (
+	"archive/zip"
 	"crypto/rand"
 	"crypto/subtle"
 	_ "embed"
@@ -10,6 +11,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -267,6 +269,61 @@ func (w *Web) Handler() http.Handler {
 		}
 		rw.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		rw.Header().Set("Content-Disposition", `attachment; filename="`+ReplayName(nt)+`"`)
+		_, _ = rw.Write([]byte(src))
+	}))
+	mux.HandleFunc("GET /api/runs/{id}/replays.zip", w.need("read", func(rw http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		notes, err := w.M.db.Notes(id)
+		if err != nil {
+			http.Error(rw, err.Error(), 500)
+			return
+		}
+		files := ReplayFiles(notes)
+		if len(files) == 0 {
+			http.Error(rw, "no note on this run has recorded inputs to replay", 404)
+			return
+		}
+		names := make([]string, 0, len(files))
+		for k := range files {
+			names = append(names, k)
+		}
+		sort.Strings(names)
+		rw.Header().Set("Content-Type", "application/zip")
+		rw.Header().Set("Content-Disposition", `attachment; filename="bmo-replays-`+safeName.ReplaceAllString(id, "_")+`.zip"`)
+		zw := zip.NewWriter(rw)
+		for _, k := range names {
+			f, err := zw.Create("bmo/replays/" + k)
+			if err != nil {
+				return
+			}
+			_, _ = f.Write([]byte(files[k]))
+		}
+		_ = zw.Close()
+	}))
+	mux.HandleFunc("GET /api/runs/{id}/scan", w.need("full", func(rw http.ResponseWriter, r *http.Request) {
+		res, err := w.M.Scan(r.Context(), r.PathValue("id"))
+		if err != nil {
+			http.Error(rw, err.Error(), 400)
+			return
+		}
+		writeJSON(rw, res)
+	}))
+	mux.HandleFunc("POST /api/todo.gd", w.need("full", func(rw http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Todo string `json:"todo"`
+			Name string `json:"name"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(rw, r.Body, 1<<17)).Decode(&in); err != nil {
+			http.Error(rw, "bad request", 400)
+			return
+		}
+		src, err := TodoScript(in.Todo, in.Name)
+		if err != nil {
+			http.Error(rw, err.Error(), 400)
+			return
+		}
+		rw.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		rw.Header().Set("Content-Disposition", `attachment; filename="`+TestName(in.Name)+`"`)
 		_, _ = rw.Write([]byte(src))
 	}))
 	mux.HandleFunc("POST /api/runs/{id}/notes/{n}/verify", w.need("full", func(rw http.ResponseWriter, r *http.Request) {

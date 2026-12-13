@@ -16,6 +16,9 @@ routes; changing anything needs `BMO_TOKEN`.
 | `GET /api/runs/{id}/notes` | Playtester feedback (kind, severity, text, where, by, source, shot, step, repro, verified) plus the kinds, presets, the latest playtest and `compare` (previous run, new and gone notes) |
 | `POST /api/runs/{id}/notes` | Add a note: `{"kind","text","where","severity","screenshot":true}` |
 | `GET /api/runs/{id}/notes/{n}/replay.gd` | The note's inputs as a replay test (read token works) |
+| `GET /api/runs/{id}/replays.zip` | Every replay test on the run, in a `bmo/replays/` folder (read token works) |
+| `GET /api/runs/{id}/scan` | What the running game has: buttons, actions, player, health and resource values, tests |
+| `POST /api/todo.gd` | `{"todo","name"}`: a to-do list as a game test file for `bmo/tests/` |
 | `POST /api/runs/{id}/notes/{n}/verify` | Mark an agent's note as seen by a person |
 | `DELETE /api/runs/{id}/notes/{n}` | Remove a note |
 | `POST /api/runs/{id}/playtest` | Start a playtest: `{"level":"basic|todo|advanced","seconds","rounds","preset","todo","script","player","scene","keep_game","seed"}` ([playtest.md](playtest.md)) |

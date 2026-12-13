@@ -55,13 +55,21 @@ means `3d`, a player whose script reads like a side view (gravity, jump,
 | Preset | Checks |
 | --- | --- |
 | `menus` | Opens each screen from the buttons and checks there's a way back (a Back button or Escape) |
-| `platformer` | Jump lifts the player and lands again, running right makes progress |
+| `platformer` | Jump lifts the player and lands again, running right makes progress, and falling through floor that is drawn but has nothing solid under it |
 | `topdown` | Walks a square and ends near the start, tries the action buttons |
 | `3d` | Walks forward, mouse look turns the camera, jump, not falling forever |
 | `none` | No preset test |
 
 The presets live in `internal/lab/presets/`; they're ordinary playtest
 scripts, so they're also good examples to copy.
+
+## The demo games
+
+The runner image carries a demo game with bugs on purpose. `main.tscn` (the
+default) has a dead Shop button, a broken hand animation, a cramped start,
+an off-screen tip and a health bug. `platformer.tscn` (pass `scene`) has a
+gap in the floor you fall through, boots you can buy without the coins, and
+a door that opens without its key.
 
 ## The game's own tests
 
@@ -89,7 +97,12 @@ them. **Replay test** on a note (or `bmo_replay_test`, or `GET
 .../notes/{n}/replay.gd`) gives a GDScript file that plays those inputs back
 from the start of the game. Save it as `res://bmo/replays/<name>.gd` and
 every playtest plays it and files the problem again while it's still there.
-Keep it after the fix to catch the bug coming back.
+Keep it after the fix to catch the bug coming back. **All replay tests
+(.zip)** above the list (`GET .../replays.zip`) gives every replay on the run
+at once, already in a `bmo/replays/` folder: unzip it into the game.
+
+When a mash sends the player back to where it started in one jump, B.M.O
+counts it as a respawn (a death), not a teleport.
 
 ## Rounds
 
@@ -158,7 +171,21 @@ starts a comment. A step that doesn't work becomes a note.
 | `shot` | Takes a screenshot |
 
 A line B.M.O doesn't know is refused before anything runs, with the line
-number. Plain-English goals ("beat the first boss") are for an agent
+number.
+
+![The test builder](images/builder.png)
+
+**Build steps by picking.** Above the box, **Look at the game** asks B.M.O
+what the running game has: its buttons, input actions and the values it can
+check (health, coins, ammo...). Then pick a step (Click a button, Hold a key,
+Check a value...), pick what from the list, fill in the value and press
+**Add step**. The line lands in the box, so you can still edit it.
+
+**Keep it as a game test.** **Save as game test** turns the list into a
+GDScript file for the game's `bmo/tests/` folder (`POST /api/todo.gd`, or
+`bmo_todo_to_test` over MCP). Every playtest after that runs it, so a list
+you clicked together once keeps checking the game. Screenshot steps are left
+out of the file; they only work in a to-do run. Plain-English goals ("beat the first boss") are for an agent
 (level 4).
 
 ### 3. Advanced checks (`advanced`)

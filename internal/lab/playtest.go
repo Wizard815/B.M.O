@@ -962,6 +962,7 @@ type todoStep struct {
 	Verb string
 	Args []string
 	Src  string // the GDScript lines for play(bot), "" for shot and mash
+	Call string // just the bot call, for TodoScript
 	Secs int
 }
 
@@ -1095,6 +1096,7 @@ func parseTodo(text string) ([]todoStep, error) {
 		default:
 			return nil, bad("B.M.O doesn't know " + strconv.Quote(verb) + " (plain-English goals are for an agent: give them to it with the playtest prompt)")
 		}
+		st.Call = st.Src
 		if st.Src != "" {
 			st.Src = "extends RefCounted\n\nfunc play(bot) -> void:\n\tbot.step(" + label + ")\n\t" + st.Src + "\n"
 		}
@@ -1221,4 +1223,108 @@ func ReplayName(n store.Note) string {
 		words = strings.TrimRight(words[:40], "_")
 	}
 	return fmt.Sprintf("%s_%s.gd", n.Kind, words)
+}
+
+var safeName = regexp.MustCompile(`[^a-z0-9_]+`)
+var ctlChars = regexp.MustCompile("[\\x00-\\x1f\\x7f\u2028\u2029]")
+
+// TestName makes a file name for a game test from what a person typed.
+func TestName(name string) string {
+	n := strings.Trim(safeName.ReplaceAllString(strings.ToLower(strings.TrimSpace(name)), "_"), "_")
+	if len(n) > 40 {
+		n = strings.TrimRight(n[:40], "_")
+	}
+	if n == "" {
+		n = "my_test"
+	}
+	return n + ".gd"
+}
+
+// TodoScript turns a to-do list into a game test for bmo/tests/, so a
+// list someone clicked together on the dashboard keeps running on every
+// playtest. It goes through the same parser as a to-do run: every value is
+// a quoted string or a number, never code.
+func TodoScript(todo, name string) (string, error) {
+	steps, err := parseTodo(todo)
+	if err != nil {
+		return "", err
+	}
+	file := TestName(name)
+	var b strings.Builder
+	fmt.Fprintf(&b, "extends RefCounted\n## B.M.O game test %q, made from a to-do list.\n", strings.TrimSuffix(file, ".gd"))
+	b.WriteString("## Save it in the game as res://bmo/tests/" + file + ". Every B.M.O playtest\n")
+	b.WriteString("## runs it on a fresh start of the game and files a note when a step fails.\n##\n")
+	for _, st := range steps {
+		fmt.Fprintf(&b, "##   %d. %s\n", st.N, ctlChars.ReplaceAllString(st.Line, " "))
+	}
+	b.WriteString("\n\nfunc play(bot) -> void:\n")
+	for _, st := range steps {
+		label := gdStr(fmt.Sprintf("step %d (%s)", st.N, st.Line))
+		switch {
+		case st.Verb == "shot" || st.Verb == "screenshot":
+			fmt.Fprintf(&b, "\t# step %d: screenshots are only taken in to-do runs\n", st.N)
+		case st.Secs > 0:
+			fmt.Fprintf(&b, "\tbot.step(%s)\n\tvar r%d = await bot.mash(%d.0)\n\tfor i in r%d.issues:\n\t\tbot.note(i.kind, i.text, i.where)\n", label, st.N, st.Secs, st.N)
+		default:
+			fmt.Fprintf(&b, "\tbot.step(%s)\n\t%s\n", label, st.Call)
+		}
+	}
+	return b.String(), nil
+}
+
+// ReplayFiles gives every note's replay test, for the game's bmo/replays/.
+func ReplayFiles(notes []store.Note) map[string]string {
+	out := map[string]string{}
+	for _, n := range notes {
+		src, err := ReplayScript(n)
+		if err != nil {
+			continue
+		}
+		name := ReplayName(n)
+		if _, dup := out[name]; dup {
+			name = strings.TrimSuffix(name, ".gd") + "_" + strconv.Itoa(n.N) + ".gd"
+		}
+		out[name] = src
+	}
+	return out
+}
+
+// Scan looks at the running game without playing it: buttons, input
+// actions, the player, health and resource values and the game's tests.
+// The dashboard's test builder and agents writing tests use it to pick
+// names that exist. It starts the game when it isn't running.
+func (m *Manager) Scan(ctx context.Context, id string) (map[string]any, error) {
+	r, err := m.db.GetRun(id)
+	if err != nil {
+		return nil, fmt.Errorf("no run %s", id)
+	}
+	if !r.Active() {
+		return nil, fmt.Errorf("run %s has ended (%s)", id, r.Status)
+	}
+	m.mu.Lock()
+	busy := m.tests[id] != nil && m.tests[id].State == "running"
+	m.mu.Unlock()
+	if busy {
+		return nil, fmt.Errorf("a playtest is running on run %s; look again when it's done", id)
+	}
+	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	defer cancel()
+	t := &tester{m: m, id: id, p: &PlaytestStatus{}, by: "bmo-bot scan", ctx: ctx}
+	res, err := t.bot("scan", nil, "", 20*time.Second)
+	if err != nil && gameGone(err.Error()) {
+		if err := t.launch(); err != nil {
+			return nil, err
+		}
+		res, err = t.bot("scan", nil, "", 20*time.Second)
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]any{}
+	for _, k := range []string{"scene", "viewport", "buttons", "actions", "player", "health", "resources", "tests"} {
+		if v, ok := res[k]; ok {
+			out[k] = v
+		}
+	}
+	return out, nil
 }

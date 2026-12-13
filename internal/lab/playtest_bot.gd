@@ -687,6 +687,7 @@ class Bot extends RefCounted:
 			"p_path": str(p.get_path()) if p else "",
 			"scene": tree.current_scene.scene_file_path if tree.current_scene else "",
 			"last_pos": _pos(p) if p else null,
+			"home": _pos(p) if p else null,
 			"sig": "", "still_since": secs(),
 			"health": cfg.get("health", []) + cfg.get("resources", []),
 		}
@@ -793,6 +794,11 @@ class Bot extends RefCounted:
 	func _moved(w: Dictionary, pn: Node, a: Variant, b: Variant, keys: String) -> void:
 		var d: float = (b - a).length()
 		var far := float(cfg.get("teleport_3d", 8.0)) if b is Vector3 else float(cfg.get("teleport_2d", 400.0))
+		# Back at the start spot in one go: the game respawned the player.
+		var near := 1.5 if b is Vector3 else 80.0
+		if d > far and w.home != null and typeof(w.home) == typeof(b) and (b - w.home).length() < near:
+			w.out.deaths.append({"t": secs(), "how": "the player was sent back to the start (respawn)"})
+			return
 		if d > far:
 			_flag(w, "glitch", "the player jumped %.0f %s in a moment (teleport?) while pressing %s" % [d, "m" if b is Vector3 else "px", keys], str(w.p_path))
 			return

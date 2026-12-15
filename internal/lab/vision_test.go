@@ -8,6 +8,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
+
+	"github.com/wizard815/bmo/internal/store"
 )
 
 func TestLab_LumineActionsParse(t *testing.T) {
@@ -200,3 +203,45 @@ func TestLab_VisionNeedsAModelServer(t *testing.T) {
 }
 
 func jsonOf(v any) string { b, _ := json.Marshal(v); return string(b) }
+
+func TestLab_VisionSeesTheGamesWinAndSkipsTheGoalTimer(t *testing.T) {
+	m, _, _ := setup(t, Config{})
+	id := startRun(t, m)
+	m.mu.Lock()
+	l := m.active[id]
+	m.tests = map[string]*PlaytestStatus{id: {Level: "vision", State: "running"}}
+	m.mu.Unlock()
+	start := time.Now()
+	tt := &tester{m: m, id: id}
+	if tt.wonSince(start) {
+		t.Fatal("no win yet")
+	}
+	m.gameLines(id, l, []store.LogLine{{At: time.Now(), Text: `[bmo] {"bmo":"goal"}`}})
+	m.goalCheck(id, l, time.Now().Add(time.Minute))
+	if n, _ := m.db.Notes(id); len(n) != 0 {
+		t.Fatalf("lockstep stretches the clock; no goal-without-win note while a vision playtest runs: %+v", n)
+	}
+	m.gameLines(id, l, []store.LogLine{{At: time.Now(), Text: `[bmo] {"bmo":"win"}`}})
+	if !tt.wonSince(start) {
+		t.Fatal("the win was missed")
+	}
+}
+
+func TestLab_TemplatesParseAndServe(t *testing.T) {
+	if _, err := parseTodo(Templates["todo"].Body); err != nil {
+		t.Fatalf("the to-do template must parse: %v", err)
+	}
+	for name, tp := range Templates {
+		if tp.Body == "" || tp.File == "" || tp.Level == "" {
+			t.Fatalf("template %s is missing parts", name)
+		}
+	}
+	_, _, h := setup(t, Config{ReadToken: "read-token"})
+	req := httptest.NewRequest("GET", "/api/templates/game_test", nil)
+	req.Header.Set("Authorization", "Bearer read-token")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "func play(bot)") || !strings.Contains(rec.Header().Get("Content-Disposition"), "game_test.gd") {
+		t.Fatalf("template download: %d %s", rec.Code, rec.Header().Get("Content-Disposition"))
+	}
+}

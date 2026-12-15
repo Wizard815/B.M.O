@@ -17,6 +17,7 @@ routes; changing anything needs `BMO_TOKEN`.
 | `POST /api/runs/{id}/notes` | Add a note: `{"kind","text","where","severity","screenshot":true}` |
 | `GET /api/runs/{id}/notes/{n}/replay.gd` | The note's inputs as a replay test (read token works) |
 | `GET /api/runs/{id}/replays.zip` | Every replay test on the run, in a `bmo/replays/` folder (read token works) |
+| `GET /api/templates`, `GET /api/templates/{name}` | Starter files for each playtest level (read token works) |
 | `GET /api/vision` | Whether the vision playtest is set up, its server type and models |
 | `GET /api/runs/{id}/scan` | What the running game has: buttons, actions, player, health and resource values, tests |
 | `POST /api/todo.gd` | `{"todo","name"}`: a to-do list as a game test file for `bmo/tests/` |

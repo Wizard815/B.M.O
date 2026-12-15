@@ -486,9 +486,11 @@ func (t *tester) vision() error {
 	}
 	deadline := time.Now().Add(time.Duration(maxWall) * time.Minute)
 	frame := st.Frame
+	met0 := map[string]any{}
 	var took []float64
 	bad, badRun, thoughts, deaths := 0, 0, 0, 0
 	same, lastFrame := 0, ""
+	started := time.Now()
 	done := 0
 	stop := ""
 	pressed := map[string]int{}
@@ -593,13 +595,22 @@ func (t *tester) vision() error {
 		if same == 50 { // 10 s of game time, the picture never changed
 			t.note("glitch", fmt.Sprintf("the screen didn't change for 10 s while the model played (%s); stuck or soft-locked?", model), "", t.shot("vision"))
 		}
-		if i%25 == 24 {
+		if i%5 == 4 {
 			t.pullNow()
+			if t.wonSince(started) {
+				t.did("🏁 The game said the goal was reached (a win event) after %.1f s of play", float64(i+1)/5)
+				stop = "stopped: goal reached"
+				met0["won_at_s"] = round1(float64(i+1) / 5)
+				break
+			}
 		}
 	}
 	_, _ = t.bot("vstop", nil, "", 15*time.Second)
 	sort.Float64s(took)
-	met := map[string]any{"model": model, "steps": done, "game_seconds": round1(float64(done) / 5), "unreadable": bad, "thoughts": thoughts, "deaths": deaths}
+	met := met0
+	for k, v := range map[string]any{"model": model, "steps": done, "game_seconds": round1(float64(done) / 5), "unreadable": bad, "thoughts": thoughts, "deaths": deaths} {
+		met[k] = v
+	}
 	if len(took) > 0 {
 		met["model_median_s"], met["model_p90_s"] = round1(pct(took, .5)), round1(pct(took, .9))
 	}
@@ -632,4 +643,12 @@ func (t *tester) vision() error {
 	}
 	t.did("Played %.1f s of game time in %d steps; the model took %.1f s a step (median)", float64(done)/5, done, pct(took, .5))
 	return nil
+}
+
+// wonSince says whether the game printed a win event since t.
+func (t *tester) wonSince(since time.Time) bool {
+	t.m.mu.Lock()
+	defer t.m.mu.Unlock()
+	l := t.m.active[t.id]
+	return l != nil && l.wonAt.After(since)
 }

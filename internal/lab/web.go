@@ -300,6 +300,19 @@ func (w *Web) Handler() http.Handler {
 		}
 		_ = zw.Close()
 	}))
+	mux.HandleFunc("GET /api/templates", w.need("read", func(rw http.ResponseWriter, r *http.Request) {
+		writeJSON(rw, templateList())
+	}))
+	mux.HandleFunc("GET /api/templates/{name}", w.need("read", func(rw http.ResponseWriter, r *http.Request) {
+		t, ok := Templates[r.PathValue("name")]
+		if !ok {
+			http.NotFound(rw, r)
+			return
+		}
+		rw.Header().Set("Content-Type", templateType(t.File))
+		rw.Header().Set("Content-Disposition", `attachment; filename="`+t.File+`"`)
+		_, _ = rw.Write([]byte(t.Body))
+	}))
 	mux.HandleFunc("GET /api/vision", w.need("read", func(rw http.ResponseWriter, r *http.Request) {
 		if w.M.cfg.VisionURL == "" {
 			writeJSON(rw, map[string]any{"enabled": false})

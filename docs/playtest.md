@@ -1,5 +1,7 @@
 # Playtests and feedback
 
+Short version: [tests-guide.md](tests-guide.md) (the five levels on one page, with templates).
+
 B.M.O can play a game like a tester and write down what feels wrong, the way
 a person would say it: "cramped here", "looks bad", "died too fast",
 "glitched here", "the hands are broken", "this button does nothing", "the

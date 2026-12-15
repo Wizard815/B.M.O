@@ -185,6 +185,11 @@ func LabTools() []mcp.Tool {
 			InputSchema: obj(map[string]any{"run_id": runIDProp, "note": map[string]any{"type": "integer", "description": "The note number (#n in bmo_feedback)."}}, "note"),
 		},
 		{
+			Name:        "bmo_template",
+			Description: "A starter file for a playtest level: todo (level 2 to-do list), game_test (a bmo/tests/*.gd script), bmo_events (an autoload the game calls so B.M.O checks its numbers), agent (the brief for level 4), vision_goals (how to write a level 5 goal). Without name, lists them.",
+			InputSchema: obj(map[string]any{"name": map[string]any{"type": "string", "enum": []string{"todo", "game_test", "bmo_events", "agent", "vision_goals"}}}),
+		},
+		{
 			Name:        "bmo_vision_models",
 			Description: "The models the vision playtest can use (from BMO_VISION_MODELS and the model server's list, Lumine ones first).",
 			InputSchema: obj(map[string]any{}),

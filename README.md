@@ -76,6 +76,7 @@ with no repo to try the demo game. Then connect an agent: see
 
 - [docs/workshop.md](docs/workshop.md): runs on Workshop (the key, the limits, what goes wrong)
 - [docs/setup.md](docs/setup.md): install, update, Godot versions, what goes wrong
+- [docs/tests-guide.md](docs/tests-guide.md): the five playtest levels on one page, with a template for each
 - [docs/playtest.md](docs/playtest.md): playtests (button masher, to-do list, advanced checks, an agent) and playtester feedback
 - [docs/vision.md](docs/vision.md): a game-playing model (Lumine2) plays by sight in lockstep; Argos and official-server setups
 - [docs/agents.md](docs/agents.md): connect Hermes, Claude Code, Studio and Forgejo CI

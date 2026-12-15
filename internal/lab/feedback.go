@@ -175,7 +175,10 @@ func orDefault(s, d string) string {
 func (m *Manager) goalCheck(id string, l *live, now time.Time) {
 	m.mu.Lock()
 	g := l.goalAt
-	if !g.IsZero() && now.Sub(g) > 5*time.Second {
+	if p := m.tests[id]; p != nil && p.Level == "vision" && p.State == "running" {
+		// Lockstep play stretches the wall clock; the win may come late.
+		g = time.Time{}
+	} else if !g.IsZero() && now.Sub(g) > 5*time.Second {
 		l.goalAt = time.Time{}
 	} else {
 		g = time.Time{}
@@ -308,6 +311,7 @@ func (m *Manager) judge(l *live, ev gameEvent, at time.Time) []store.Note {
 	case "win":
 		m.mu.Lock()
 		l.goalAt = time.Time{}
+		l.wonAt = at
 		m.mu.Unlock()
 	case "spawn":
 		m.mu.Lock()

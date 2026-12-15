@@ -425,6 +425,16 @@ func (s *MCPServer) call(ctx context.Context, ss *session, name string, rawArgs 
 		}
 		return textResult(map[string]any{"file": "bmo/replays/" + ReplayName(nt), "script": src,
 			"next": "Commit this file to the game. Every playtest plays it back and files the problem again while it's still there."})
+	case "bmo_template":
+		name := getStr("name")
+		if name == "" {
+			return textResult(map[string]any{"templates": templateList()})
+		}
+		tp, ok := Templates[name]
+		if !ok {
+			return errResult("no template %q; bmo_template without a name lists them", clip(name, 40))
+		}
+		return textResult(tp)
 	case "bmo_vision_models":
 		list, err := s.M.VisionModels(ctx)
 		if err != nil {

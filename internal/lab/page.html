@@ -302,15 +302,17 @@ async function runPage(id) {
     shot: {label:"Take a screenshot", line: () => "shot"},
   };
   const what = {
-    basic: "Starts the game, looks at the first screen, presses every button and mashes keys and clicks. Finds errors, crashes, dead buttons, early deaths and frame-rate drops.",
-    todo: "Your steps, one a line, run in order. A step that doesn't work becomes a note.",
-    advanced: "The button masher plus deep checks: animation tracks that point at missing nodes or bones (broken hands), missing pictures and meshes, cut-off or off-screen text, overlapping buttons, a walking test for cramped spots, health out of bounds, and the game's own bmo/playtest.gd.",
-    vision: "A game-playing model (Lumine2) watches the screen and plays with keyboard and mouse. The game pauses while the model looks and then runs 200 ms at a time, so a slow model on the MI50 still keeps up. B.M.O's checks watch the whole time; the model's thoughts show below.",
-    agent: "An agent (Hermes, Claude Code) plays the game over MCP like a first-time player and files notes in its own words. Ask it with the playtest prompt below.",
+    basic: "Presses everything, finds what breaks. Starts the game, looks at the first screen, presses every button and mashes keys and clicks. Finds errors, crashes, dead buttons, early deaths and frame-rate drops.",
+    todo: "Your exact steps, each checked. One a line, run in order; a step that doesn't work becomes a note. Each line is one action (click, press, hold, check), not a goal.",
+    advanced: "Deep checks plus your tests. The button masher plus deep checks: animation tracks that point at missing nodes or bones (broken hands), missing pictures and meshes, cut-off or off-screen text, overlapping buttons, a walking test for cramped spots, health out of bounds, and the game's own bmo/playtest.gd.",
+    vision: "B.M.O's own model plays by sight. A game-playing model (Lumine2) watches the screen and plays with keyboard and mouse. The game pauses while the model looks and then runs 200 ms at a time, so a slow model on the MI50 still keeps up. B.M.O's checks watch the whole time; the model's thoughts show below.",
+    agent: "A smart AI judges, writes feedback. An agent (Hermes, Claude Code) plays the game over MCP like a first-time player and files notes in its own words. Ask it with the playtest prompt below.",
   };
   const drawForm = () => {
     const keep = {todo: $("#pttodo")?.value, script: $("#ptscript")?.value, tname: $("#tname")?.value};
-    $("#ptwhat").textContent = what[level];
+    const tpl = {todo:["todo"], advanced:["game_test","bmo_events"], basic:["bmo_events"], agent:["agent"], vision:["vision_goals","bmo_events"]}[level] || [];
+    const tname = {todo:"to-do list", game_test:"game test", bmo_events:"game events (Bmo autoload)", agent:"agent brief", vision_goals:"how to write a goal"};
+    $("#ptwhat").innerHTML = esc(what[level]) + (tpl.length ? ` <span style="white-space:nowrap">Templates: ${tpl.map(n => `<a href="/api/templates/${n}" download>${esc(tname[n])}</a>`).join(" · ")}</span>` : "");
     document.querySelectorAll("[data-level]").forEach(b => b.setAttribute("aria-pressed", b.dataset.level === level));
     const secs = `<div><label for="ptsec">Mash buttons for (seconds)</label><input id="ptsec" type="number" min="3" max="120" value="20"></div>`;
     const player = `<div><label for="ptplayer">Player node (if B.M.O can't find it)</label><input id="ptplayer" placeholder="Player"></div>`;

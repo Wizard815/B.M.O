@@ -31,6 +31,7 @@ import (
 
 	"github.com/wizard815/bmo/internal/docker"
 	"github.com/wizard815/bmo/internal/mcp"
+	"github.com/wizard815/bmo/internal/runner"
 	"github.com/wizard815/bmo/internal/store"
 )
 
@@ -48,18 +49,20 @@ type Config struct {
 	Network     string
 	RunnerImage string
 	GodotLabel  string
-	MaxRuns     int
-	MaxLife     time.Duration
-	IdleLife    time.Duration
-	MemoryMB    int64
-	CPUs        float64
-	GPU         bool     // allow gpu: "nvidia" runs
-	RepoHosts   []string // allowed git hosts; empty = any https host
-	GitToken    string
-	GitHosts    []string // hosts GitToken is sent to
-	Keep        int      // finished runs kept on disk with screenshots
-	MaxCPUs     float64  // most CPUs one run may ask for
-	MaxMemoryMB int64    // most memory one run may ask for
+	// RunnerImageDotnet runs C# (Godot .NET) games; "" = C# games refused.
+	RunnerImageDotnet string
+	MaxRuns           int
+	MaxLife           time.Duration
+	IdleLife          time.Duration
+	MemoryMB          int64
+	CPUs              float64
+	GPU               bool     // allow gpu: "nvidia" runs
+	RepoHosts         []string // allowed git hosts; empty = any https host
+	GitToken          string
+	GitHosts          []string // hosts GitToken is sent to
+	Keep              int      // finished runs kept on disk with screenshots
+	MaxCPUs           float64  // most CPUs one run may ask for
+	MaxMemoryMB       int64    // most memory one run may ask for
 
 	// Keeping runs from slowing the rest of the server.
 	TotalCPUs     float64 // CPU cores all live runs may share; 0 = no budget
@@ -449,6 +452,14 @@ func (m *Manager) launch(ctx context.Context, r store.Run, l *live) {
 		if err := m.clone(ctx, r.Repo, r.Ref, src); err != nil {
 			fail(err)
 			return
+		}
+		if runner.UsesCSharp(filepath.Join(src, filepath.FromSlash(r.Path))) {
+			if m.cfg.RunnerImageDotnet == "" {
+				_ = os.RemoveAll(src)
+				fail(errors.New("this game uses C# (Godot .NET); set BMO_RUNNER_IMAGE_DOTNET to the .NET runner image (docs/dotnet.md)"))
+				return
+			}
+			r = m.update(r.ID, func(x *store.Run) { x.Godot = strings.TrimSpace(x.Godot + " " + dotnetMark) })
 		}
 	}
 
@@ -976,4 +987,16 @@ func clip(s string, n int) string {
 		return s
 	}
 	return s[:n] + "…"
+}
+
+// dotnetMark is added to a run's Godot label when the game uses C#; the
+// hosts then start the .NET runner image.
+const dotnetMark = ".NET"
+
+// imageFor is the runner image for a run.
+func (c Config) imageFor(r store.Run) string {
+	if strings.HasSuffix(r.Godot, dotnetMark) && c.RunnerImageDotnet != "" {
+		return c.RunnerImageDotnet
+	}
+	return c.RunnerImage
 }

@@ -16,7 +16,7 @@ Dashboard. Go 1.24, one module, no build step for the page
 | `internal/docker` | minimal Docker Engine API client |
 | `internal/store` | SQLite: runs, steps, logs, samples, CPU and memory readings |
 | `internal/mcp` | JSON-RPC types and the stdio client |
-| `runner/` | runner Dockerfile, probe script, demo game |
+| `runner/` | runner Dockerfile (`GODOT_DOTNET=1` = the .NET runner for C# games, `docs/dotnet.md`), probe script, demo games (`demo`, `demo-csharp`), `csharp-warm` (fills the NuGet cache at build) |
 
 ## Rules
 

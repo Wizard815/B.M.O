@@ -19,6 +19,7 @@ All settings are environment variables, usually in `.env`.
 | `BMO_RUN_BIND` | empty (all) | Address run ports are published on inside B.M.O's own Docker |
 | `BMO_RUN_NETWORK` | empty | Docker network for runs, if not the default bridge |
 | `BMO_RUNNER_IMAGE` | `bmo-runner:4.7.2` | Image each run starts from |
+| `BMO_RUNNER_IMAGE_DOTNET` | `BMO_RUNNER_IMAGE` + `-dotnet` | Image for C# (Godot .NET) games. B.M.O picks it when the game has a `.csproj`, `.sln` or a `[dotnet]` section. See [dotnet.md](dotnet.md) |
 | `BMO_GODOT` | `4.7.2` | Godot version shown on runs (and built by `build-runner.sh`) |
 | `BMO_MAX_RUNS` | `3` | Live runs at once |
 | `BMO_RUN_CPUS` | `2` | CPUs per run |

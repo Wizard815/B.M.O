@@ -175,3 +175,20 @@ func TestRunner_CapFPS(t *testing.T) {
 		t.Fatal("bad caps should be refused")
 	}
 }
+
+func TestRunner_SpotsCSharpProjects(t *testing.T) {
+	dir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(dir, "project.godot"), []byte("config_version=5\n\n[application]\nconfig/name=\"x\"\n"), 0o644)
+	if UsesCSharp(dir) {
+		t.Fatal("a GDScript project isn't C#")
+	}
+	_ = os.WriteFile(filepath.Join(dir, "Game.csproj"), []byte("<Project/>"), 0o644)
+	if !UsesCSharp(dir) {
+		t.Fatal("a .csproj means C#")
+	}
+	dir2 := t.TempDir()
+	_ = os.WriteFile(filepath.Join(dir2, "project.godot"), []byte("config_version=5\n\n[dotnet]\nproject/assembly_name=\"Game\"\n"), 0o644)
+	if !UsesCSharp(dir2) {
+		t.Fatal("a [dotnet] section means C#")
+	}
+}

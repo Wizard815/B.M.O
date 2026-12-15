@@ -118,6 +118,18 @@ func main() {
 		if err := importProject(godot, dir, importLog); err != nil {
 			w.Note("runner", "import reported a problem (the run goes on): "+err.Error())
 		}
+		if runner.UsesCSharp(dir) {
+			if _, err := exec.LookPath("dotnet"); err != nil {
+				fail("this game uses C# (Godot .NET), and this runner has no .NET: use the .NET runner image (BMO_RUNNER_IMAGE_DOTNET, see docs/dotnet.md)")
+				return
+			}
+			srv.SetState("building C#", "")
+			if err := buildCSharp(godot, dir, importLog); err != nil {
+				fail("the C# build failed: %v (the import log has the compiler's errors)", err)
+				return
+			}
+			w.Note("runner", "built the C# project")
+		}
 
 		srv.SetState("starting", "")
 		cmd := exec.Command(mcpCmd[0], mcpCmd[1:]...)
@@ -185,6 +197,30 @@ func importProject(godot, dir, logPath string) error {
 	c := exec.CommandContext(ctx, godot, "--headless", "--path", dir, "--import")
 	c.Stdout, c.Stderr = f, f
 	return c.Run()
+}
+
+// buildCSharp builds a Godot .NET project's assemblies with Godot itself,
+// which uses Godot's own NuGet packages (cached in the image, so it works
+// with the run's network off).
+func buildCSharp(godot, dir, logPath string) error {
+	f, err := os.OpenFile(logPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	c := exec.CommandContext(ctx, godot, "--headless", "--path", dir, "--build-solutions", "--quit")
+	c.Stdout, c.Stderr = f, f
+	if err := c.Run(); err != nil {
+		return err
+	}
+	// --build-solutions exits 0 even when the build fails; the assembly
+	// tells.
+	if m, _ := filepath.Glob(filepath.Join(dir, ".godot", "mono", "temp", "bin", "*", "*.dll")); len(m) == 0 {
+		return fmt.Errorf("no assembly was built")
+	}
+	return nil
 }
 
 func copyDir(src, dst string) error {

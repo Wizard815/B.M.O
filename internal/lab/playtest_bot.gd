@@ -335,11 +335,11 @@ class Bot extends RefCounted:
 		return false
 
 	func _health(n: Node) -> Dictionary:
-		for prop in ["health", "hp", "life", "hit_points"]:
+		for prop in _names(["health", "hp", "life", "hit_points"]):
 			var v = n.get(prop)
 			if typeof(v) == TYPE_INT or typeof(v) == TYPE_FLOAT:
 				var mx = null
-				for m in ["max_health", "max_hp", "health_max", "max_life", "maximum_health"]:
+				for m in _names(["max_health", "max_hp", "health_max", "max_life", "maximum_health"]):
 					var mv = n.get(m)
 					if typeof(mv) == TYPE_INT or typeof(mv) == TYPE_FLOAT:
 						mx = mv
@@ -365,12 +365,22 @@ class Bot extends RefCounted:
 				out.append(dir + "/" + f)
 		return out
 
+	## GDScript names plus the C# spellings (Health, MaxHealth, HP), so C# games are read too.
+	func _names(base: Array) -> Array:
+		var out: Array = []
+		for b in base:
+			out.append(b)
+			out.append(str(b).to_pascal_case())
+			if str(b).length() <= 2:
+				out.append(str(b).to_upper())
+		return out
+
 	## Other numbers that should never go below zero.
 	func _resources(n: Node) -> Array:
 		var out: Array = []
 		if n.get_script() == null:
 			return out
-		for prop in ["ammo", "coins", "gold", "money", "mana", "stamina", "lives", "keys", "gems", "score", "energy"]:
+		for prop in _names(["ammo", "coins", "gold", "money", "mana", "stamina", "lives", "keys", "gems", "score", "energy"]):
 			var v = n.get(prop)
 			if typeof(v) == TYPE_INT or typeof(v) == TYPE_FLOAT:
 				out.append({"path": str(n.get_path()), "name": _short(n), "prop": prop, "value": v, "max": null})
@@ -789,7 +799,7 @@ class Bot extends RefCounted:
 				_flag(w, "numbers", "%s's %s went below zero (%s)" % [h.name, h.prop, str(v)], str(h.path))
 			if h.get("max") != null and v > h.max:
 				_flag(w, "numbers", "%s's %s is %s, over its max of %s" % [h.name, h.prop, str(v), str(h.max)], str(h.path))
-			if str(h.path) == w.p_path and str(h.prop) in ["health", "hp", "life", "hit_points"] and v <= 0 and not w.dead:
+			if str(h.path) == w.p_path and str(h.prop).to_snake_case() in ["health", "hp", "life", "hit_points"] and v <= 0 and not w.dead:
 				w.dead = true
 				out.deaths.append({"t": t, "how": "health reached %s" % str(v)})
 		# Soft lock: input keeps going in, nothing on screen changes.

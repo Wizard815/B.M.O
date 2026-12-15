@@ -140,17 +140,22 @@ type gameEvent struct {
 
 const gamePrefix = "[bmo] "
 
+var unrealPrefix = regexp.MustCompile(`^(?:\[[^\]]*\])*Log[A-Za-z0-9_]+: (?:(?:Display|Log|Warning|Verbose): )?$`)
+
 // gameLines picks game events out of new log lines and turns them into
 // notes: health math that doesn't add up, health out of bounds, deaths
 // soon after spawning, and notes the game files about itself.
 func (m *Manager) gameLines(id string, l *live, lines []store.LogLine) {
 	for _, ln := range lines {
 		t := strings.TrimSpace(ln.Text)
-		if !strings.HasPrefix(t, gamePrefix) {
+		// At the start of the line, or after Unreal's own log prefix
+		// ("LogTemp: Display: [bmo] ..."); anywhere else it is only text.
+		i := strings.Index(t, gamePrefix)
+		if i < 0 || (i > 0 && !unrealPrefix.MatchString(t[:i])) {
 			continue
 		}
 		var ev gameEvent
-		if json.Unmarshal([]byte(strings.TrimPrefix(t, gamePrefix)), &ev) != nil {
+		if json.Unmarshal([]byte(t[i+len(gamePrefix):]), &ev) != nil {
 			continue
 		}
 		for _, nt := range m.judge(l, ev, ln.At) {
@@ -304,6 +309,10 @@ func (m *Manager) judge(l *live, ev gameEvent, at time.Time) []store.Note {
 		if ev.Needs != "" && ev.Has != nil && !*ev.Has {
 			return []store.Note{{Kind: "glitch", Text: fmt.Sprintf("opened %s without %s", clip(orDefault(ev.What, "something"), 60), clip(ev.Needs, 60))}}
 		}
+	case "try", "done", "fail":
+		m.mu.Lock()
+		l.countChallenge(ev.Event, ev.What)
+		m.mu.Unlock()
 	case "goal":
 		m.mu.Lock()
 		l.goalAt = at

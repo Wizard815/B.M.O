@@ -5,11 +5,14 @@ extends Node2D
 ##   x 520 to 700, so the player falls through and respawns (dies fast);
 ## - "Buy boots" sells them for 5 coins when the player has 3;
 ## - "Open door" opens the locked door without the key.
+## It also reports a challenge, "cross the gap" (try / done / fail), so
+## B.M.O can say how often players make it.
 
 var coins := 3
 var keys := 0
 var player: CharacterBody2D
 var start := Vector2(120, 380)
+var at_gap := false
 
 
 func _tell(event: Dictionary) -> void:
@@ -106,7 +109,18 @@ func _open() -> void:
 
 
 func _physics_process(_delta: float) -> void:
+	if not at_gap and player.position.x > 480 and player.position.x < 520 and player.is_on_floor():
+		at_gap = true
+		_tell({"bmo": "try", "what": "cross the gap"})
+	elif at_gap and player.position.x < 440:
+		at_gap = false  # walked back: gave up on this try
+	elif at_gap and player.position.x > 720 and player.is_on_floor():
+		at_gap = false
+		_tell({"bmo": "done", "what": "cross the gap"})
 	if player.position.y > 1400:
+		if at_gap:
+			at_gap = false
+			_tell({"bmo": "fail", "what": "cross the gap"})
 		_tell({"bmo": "death", "who": "player", "by": "fell into the gap"})
 		player.position = start
 		player.velocity = Vector2.ZERO

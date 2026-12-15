@@ -68,8 +68,8 @@ Debug.Log("[bmo] {\"bmo\":\"damage\",\"who\":\"player\",\"before\":100,\"amount\
 UE_LOG(LogTemp, Display, TEXT("[bmo] {\"bmo\":\"death\",\"who\":\"player\"}"));
 ```
 
-The line can have a prefix (Unreal's `LogTemp: Display:`); B.M.O finds
-`[bmo] ` anywhere in it.
+The line must start with `[bmo] `, or come right after Unreal's own prefix
+(`LogTemp: Display: [bmo] ...`).
 
 ## What goes wrong
 

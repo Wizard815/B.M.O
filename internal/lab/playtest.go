@@ -64,6 +64,8 @@ type PlaytestRequest struct {
 	Goal  string `json:"goal"`  // what the model should try to do, in plain words
 	Mode  string `json:"mode"`  // adaptive (thinks when it needs to, default) or instant (actions only)
 	Game  string `json:"game"`  // the game's name for the prompt (default: the project's name)
+	// NoReport skips the write-up by BMO_VISION_REPORT_MODEL after a vision playtest.
+	NoReport bool `json:"no_report"`
 }
 
 // PlaytestStatus is a playtest in progress or finished.
@@ -222,6 +224,7 @@ func (m *Manager) StartPlaytest(id string, req PlaytestRequest, by string) (<-ch
 		defer cancel()
 		t := &tester{m: m, id: id, req: req, p: p, by: "bmo-bot " + req.Level, ctx: ctx, build: isBuild(r)}
 		err := t.run(steps)
+		t.challenges()
 		m.mu.Lock()
 		p.Ended = time.Now()
 		p.State = "done"
@@ -249,6 +252,25 @@ type tester struct {
 	scan      scanResult
 	firstDied bool
 	build     bool // an exported build: the bot plays from outside (runner's bmo_bot)
+}
+
+// challenges reports the game's challenges (try/done events) at the end of
+// a playtest and notes the ones under the pass rate.
+func (t *tester) challenges() {
+	t.pullNow()
+	list := t.m.Challenges(t.id)
+	if len(list) == 0 {
+		return
+	}
+	t.did("Challenges so far on this run:")
+	for _, ln := range challengeLines(list) {
+		t.did("%s", ln)
+	}
+	if n := t.m.challengeNotes(t.id, t.by); n > 0 {
+		t.m.mu.Lock()
+		t.p.Found += n
+		t.m.mu.Unlock()
+	}
 }
 
 func (t *tester) did(format string, a ...any) {

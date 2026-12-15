@@ -258,9 +258,44 @@ _tell({"bmo": "damage", "who": "player", "before": before, "amount": dmg, "after
 | `goal` | `text` | remembers it; `win` within 5 s clears it, else nothing |
 | `win` | | the goal was reached |
 | `note` | `kind`, `text`, optional `severity`, `where` | the game's own note, e.g. a "fell through the floor" check |
+| `try`, `done`, `fail` | `what` | counts a challenge (below) |
 
 `who` defaults to `player`. The demo game does this, with a health bug on
 purpose: every third hit takes 15 but says 10.
+
+## Challenges: did the jump work?
+
+A game can name its hard bits (a jump, a room, a boss) and tell B.M.O each
+time a player tries one, makes it or fails it:
+
+```gdscript
+Bmo.tried("cross the gap")    # the player reached the edge
+Bmo.made_it("cross the gap")  # landed on the other side
+Bmo.failed("cross the gap")   # fell in
+```
+
+That's `[bmo] {"bmo":"try","what":"cross the gap"}` and so on, so Unity and
+Unreal games can print the same lines:
+
+```csharp
+Debug.Log("[bmo] {\"bmo\":\"try\",\"what\":\"cross the gap\"}");
+```
+
+```cpp
+UE_LOG(LogTemp, Display, TEXT("[bmo] {\"bmo\":\"done\",\"what\":\"cross the gap\"}"));
+```
+
+At the end of every playtest B.M.O says "cross the gap: made it 2 of 14
+tries". After 5 tries or more, a challenge made by fewer than
+`BMO_CHALLENGE_PASS` (default 0.3 = 30%) of tries gets a `too_hard` note.
+The dashboard shows a table (made it, rate, "too hard" / "works" / "needs
+N more tries"); `bmo_feedback` and the notes API (`challenges`,
+`pass_rate`) carry the same. Up to 100 challenges a run.
+
+What goes wrong: a game that only says `done` and never `try` still counts
+(tries are at least done + fails). A bot that never reaches the challenge
+gives "0 tries", not "too hard"; the demo platformer needs a to-do like
+`hold Right 3`, since random mashing rarely gets that far.
 
 ## Playtest scripts
 

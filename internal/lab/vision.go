@@ -499,6 +499,11 @@ func (t *tester) vision() error {
 	}
 	deadline := time.Now().Add(time.Duration(maxWall) * time.Minute)
 	frame := st.Frame
+	rec := playRecord{Game: game, Goal: goal, Model: model}
+	if frame != "" {
+		rec.Frames = append(rec.Frames, frame)
+	}
+	mid := ""
 	met0 := map[string]any{}
 	var took []float64
 	bad, badRun, thoughts, deaths := 0, 0, 0, 0
@@ -526,6 +531,7 @@ func (t *tester) vision() error {
 		took = append(took, rep.Took.Seconds())
 		thought, act, perr := parseLumine(rep.Text)
 		if thought != "" {
+			rec.Thoughts = append(rec.Thoughts, fmt.Sprintf("%.1f s: %s", float64(i)/5, clip(oneLine(thought, 300), 300)))
 			thoughts++
 			if thoughts <= 25 {
 				t.did("💭 %.1f s: %s", float64(i)/5, clip(oneLine(thought, 300), 300))
@@ -591,6 +597,7 @@ func (t *tester) vision() error {
 			}
 		}
 		if o.Deaths > deaths {
+			rec.Deaths = append(rec.Deaths, round1(float64(i+1)/5))
 			t.did("Died %.1f s in", float64(i+1)/5)
 			deaths = o.Deaths
 		}
@@ -604,6 +611,9 @@ func (t *tester) vision() error {
 				same = 0
 			}
 			lastFrame, frame = o.Frame, o.Frame
+			if i == steps/2 {
+				mid = o.Frame
+			}
 		}
 		if same == 50 { // 10 s of game time, the picture never changed
 			t.note("glitch", fmt.Sprintf("the screen didn't change for 10 s while the model played (%s); stuck or soft-locked?", model), "", t.shot("vision"))
@@ -649,12 +659,21 @@ func (t *tester) vision() error {
 			}
 			parts = append(parts, fmt.Sprintf("%s ×%d", k, pressed[k]))
 		}
-		t.did("Keys it held (33 ms slices): %s; %d of %d steps did nothing", strings.Join(parts, ", "), idle, done)
+		rec.Keys = strings.Join(parts, ", ")
+		t.did("Keys it held (33 ms slices): %s; %d of %d steps did nothing", rec.Keys, idle, done)
 	}
 	if done >= 10 && idle == done {
 		t.note("other", fmt.Sprintf("vision playtest: %s did nothing for all %d steps; it may not understand this game (Lumine2 is trained on 3D PC games), or the goal needs to say what to press", model, done), "", 0)
 	}
 	t.did("Played %.1f s of game time in %d steps; the model took %.1f s a step (median)", float64(done)/5, done, pct(took, .5))
+	rec.Seconds, rec.Steps, rec.Idle, rec.Stop = float64(done)/5, done, idle, stop
+	if mid != "" {
+		rec.Frames = append(rec.Frames, mid)
+	}
+	if lastFrame != "" && lastFrame != mid {
+		rec.Frames = append(rec.Frames, lastFrame)
+	}
+	t.writeUp(rec)
 	return nil
 }
 

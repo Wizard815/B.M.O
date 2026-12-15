@@ -247,6 +247,8 @@ func (w *Web) Handler() http.Handler {
 		if c, ok := w.M.Compare(id); ok {
 			out["compare"] = c
 		}
+		out["challenges"] = w.M.Challenges(id)
+		out["pass_rate"] = w.M.passRate()
 		if p, ok := w.M.PlaytestOf(id); ok {
 			out["playtest"] = p
 		}

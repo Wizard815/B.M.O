@@ -83,5 +83,10 @@ A to-do list can be turned into a test file with `bmo_todo_to_test`.
 - **5: B.M.O's own model, over an API.** Lumine2 sends key presses five
   times a second of game time; the game pauses while it looks. It writes no
   notes; B.M.O's checks do, while it plays. Have the game call `Bmo.win()`
-  at the goal and the playtest stops there and says how long it took. See
-  [vision.md](vision.md).
+  at the goal and the playtest stops there and says how long it took.
+  Set `BMO_VISION_REPORT_MODEL` and a chat model on Argos reads what it
+  thought, pressed and died to, plus three frames, and writes notes
+  (unverified, like an agent's). See [vision.md](vision.md).
+
+Any level: mark the hard bits with `Bmo.tried/made_it/failed` and B.M.O
+says "made it 2 of 14 tries" ([playtest.md](playtest.md#challenges-did-the-jump-work)).

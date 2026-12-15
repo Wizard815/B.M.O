@@ -39,7 +39,9 @@ Dashboard. Go 1.24, one module, no build step for the page
 - **Models only through `BMO_VISION_URL`.** The vision playtest is the only
   model call; its key goes to that URL only and is scrubbed from errors. A
   model's reply can only press keys from Lumine2's key list
-  (`parseLumine`); anything else is refused, never run.
+  (`parseLumine`); anything else is refused, never run. The write-up
+  (`BMO_VISION_REPORT_MODEL`, same URL and key) only files notes: a listed
+  kind and severity, source `model`, unverified until Wizard says so.
 - **Builds are played from outside.** A build run gets only keys, mouse
   and screenshots (xdotool, xwd) and its own output; nothing goes into the
   game. Archives unpack inside the run folder only (no links, size cap), and

@@ -125,6 +125,27 @@ models. It can also start with the run: `"playtest": {"level": "vision"}`.
 | `BMO_VISION_WIDTH` | `640` | Frame width sent to the model |
 | `BMO_VISION_HISTORY` | `8` | Frames of history on an `argos` server |
 | `BMO_VISION_MAX_MINUTES` | `30` | Wall-clock limit for one vision playtest |
+| `BMO_VISION_REPORT_MODEL` | (off) | Chat model for the write-up below, on the same server |
+
+## The write-up
+
+Lumine2 only presses keys. With `BMO_VISION_REPORT_MODEL` set (for example
+a Gemma or Qwen vision model on Argos), B.M.O asks that model once at the
+end: here is the goal, what the player thought and when, the keys it held,
+when it died, the challenges and notes so far, and the first, middle and
+last frames. It answers with a summary, what worked, and up to 8 notes.
+
+- Notes come in as source `model`, "write-up by <model>", **unverified**
+  until you press **I saw it too**. A kind or severity outside the list is
+  dropped.
+- A server that refuses pictures gets one more try with text only.
+- `"no_report": true` in the playtest request skips it.
+- It costs one chat call per vision playtest, sent with
+  `X-Argos-Priority: low`.
+
+Tried with Gemma 3 27B: it said the gap is too hard (right) and that the
+colors are low-contrast (a matter of taste). Read its notes as a second
+opinion, not a verdict.
 
 ## What goes wrong
 

@@ -92,6 +92,9 @@ textarea{font:13px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--
 .kv{display:flex;gap:14px;flex-wrap:wrap;color:var(--quiet);font-size:13px}
 .kv b{color:var(--ink);font-weight:600}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+.bar{display:inline-block;width:80px;height:8px;border-radius:4px;background:var(--line,#ddd);vertical-align:middle;overflow:hidden}
+.bar>span{display:block;height:100%;background:var(--accent,#2e8b74)}
+table.chal{margin-bottom:4px}
 </style>
 </head>
 <body>
@@ -465,13 +468,19 @@ async function runPage(id) {
       $("#ptdid").innerHTML = (mt && mt.model ? `<li><b>${esc(mt.model)}:</b> ${mt.steps} steps (${mt.game_seconds} s of game time), ${mt.model_median_s ?? "?"} s a step (median), ${mt.thoughts} thoughts, ${mt.unreadable} unreadable, ${mt.deaths} deaths</li>` : "") + (mt && !mt.model ? `<li><b>${mt.rounds} rounds of ${mt.seconds_each} s:</b> died in ${mt.died_in}${mt.died_in ? ` (fastest 10%: ${mt.died_p10_s} s, median ${mt.died_median_s} s, slowest 10%: ${mt.died_p90_s} s)` : ""}${mt.min_fps_median ? `, lowest FPS median ${mt.min_fps_median}` : ""}</li>` : "") + (p.did || []).map(x => `<li>${esc(x)}</li>`).join("");
       if ($("#ptgo")) $("#ptgo").disabled = ptRunning;
     }
-    const sig = d.notes.map(n => n.n + (n.verified ? "v" : "")).join(",") + JSON.stringify(d.compare || "");
+    const sig = d.notes.map(n => n.n + (n.verified ? "v" : "")).join(",") + JSON.stringify(d.compare || "") + JSON.stringify(d.challenges || "");
     if (sig === notesSig) return;
     notesSig = sig;
     $("#fbcount").textContent = d.notes.length ? `· ${d.notes.length}` : "";
     const c = d.compare;
     const zipLink = d.notes.some(n => n.repro) ? `<p style="margin:0 0 8px"><a class="btn" href="/api/runs/${id}/replays.zip" download title="Every replay test on this run, ready to unzip into the game">All replay tests (.zip)</a></p>` : "";
-    const cmp = zipLink + (c ? `<p class="kv" style="margin:0 0 6px"><span>Since <a href="#/runs/${esc(c.previous)}">the last run of this game</a>: <b>${c.new.length}</b> new</span><span><b>${c.gone.length}</b> gone</span>${c.gone.length ? `<span title="${esc(c.gone.join("\n"))}">gone: ${esc(c.gone.slice(0,3).join("; "))}${c.gone.length > 3 ? "…" : ""}</span>` : ""}</p>` : "");
+    const ch = d.challenges || [];
+    const chal = ch.length ? `<h3>Challenges · ${ch.length}</h3><table class="chal"><thead><tr><th>Challenge</th><th>Made it</th><th>Rate</th><th>Verdict</th></tr></thead><tbody>${ch.map(x => `<tr>
+      <td>${esc(x.what)}</td><td class="num">${x.done} of ${x.tries}</td>
+      <td><span class="bar" role="img" aria-label="${Math.round(x.rate*100)} percent"><span style="width:${Math.round(x.rate*100)}%"></span></span> ${Math.round(x.rate*100)}%</td>
+      <td>${x.hard ? `<span class="badge sev-major">too hard</span>` : x.tries < 5 ? `<span class="muted">needs ${5 - x.tries} more ${5 - x.tries === 1 ? "try" : "tries"}</span>` : `<span class="badge">works</span>`}</td></tr>`).join("")}</tbody></table>
+      <p class="muted" style="font-size:12px;margin:4px 0 10px">From the game's [bmo] try / done events. Too hard means under ${Math.round((d.pass_rate || 0.3)*100)}% after 5 tries.</p>` : "";
+    const cmp = chal + zipLink + (c ? `<p class="kv" style="margin:0 0 6px"><span>Since <a href="#/runs/${esc(c.previous)}">the last run of this game</a>: <b>${c.new.length}</b> new</span><span><b>${c.gone.length}</b> gone</span>${c.gone.length ? `<span title="${esc(c.gone.join("\n"))}">gone: ${esc(c.gone.slice(0,3).join("; "))}${c.gone.length > 3 ? "…" : ""}</span>` : ""}</p>` : "");
     const isNew = new Set(c ? c.new : []);
     if (!d.notes.length) { $("#notes").innerHTML = cmp + `<p class="muted">No feedback yet. Run a playtest, add a note, or let an agent play.</p>`; return; }
     const label = Object.fromEntries(d.kinds.map(k => [k.name, k.label]));

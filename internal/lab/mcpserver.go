@@ -585,6 +585,9 @@ func (s *MCPServer) feedback(id string, afterPlaytest bool) json.RawMessage {
 		}
 	}
 	out := map[string]any{"run_id": id, "notes": len(notes), "by_kind": byKind, "dashboard": s.dashLink(id)}
+	if ch := s.M.Challenges(id); len(ch) > 0 {
+		out["challenges"] = challengeLines(ch)
+	}
 	if c, ok := s.M.Compare(id); ok {
 		out["since_last_run"] = map[string]any{"previous_run": c.Previous, "new_notes": c.New, "gone": c.Gone}
 	}

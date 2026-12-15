@@ -12,6 +12,10 @@ extends Node
 ##   Bmo.win() when the game counts it               a goal with no win is noted;
 ##                                                   a level 5 playtest stops at win
 ##   Bmo.note("glitch", "fell through the floor")    your own check
+##   Bmo.tried("big jump") as the player starts it,
+##   Bmo.made_it("big jump") when they make it,
+##   Bmo.failed("big jump") when they don't           "made it 2 of 14 tries";
+##                                                   too hard under the pass rate
 
 
 func tell(event: Dictionary) -> void:
@@ -62,3 +66,17 @@ func win() -> void:
 
 func note(kind: String, text: String, where := "") -> void:
 	tell({"bmo": "note", "kind": kind, "text": text, "where": where})
+
+
+## A challenge: a jump, a room, a puzzle, a boss. Call tried() each time the
+## player starts it and made_it() when they get through (failed() is optional).
+func tried(what: String) -> void:
+	tell({"bmo": "try", "what": what})
+
+
+func made_it(what: String) -> void:
+	tell({"bmo": "done", "what": what})
+
+
+func failed(what: String) -> void:
+	tell({"bmo": "fail", "what": what})

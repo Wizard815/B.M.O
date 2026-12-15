@@ -14,7 +14,7 @@ routes; changing anything needs `BMO_TOKEN`.
 | `POST /api/runs` | Start a run: `{"repo","ref","path","label","gpu","profile","cpus","memory_mb","fps_cap","playtest","build","exe","args"}`; `playtest` takes the same fields as below and starts once the game is up; `build` tests an exported game from any engine ([builds.md](builds.md)) |
 | `POST /api/builds?name=game.zip` | Upload a build (`.zip`, `.tar.gz`) as the raw body with `Content-Type: application/octet-stream`; returns `{"build":"upload:<id>"}` for `POST /api/runs` |
 | `POST /api/runs/{id}/stop` | End a run |
-| `GET /api/runs/{id}/notes` | Playtester feedback (kind, severity, text, where, by, source, shot, step, repro, verified) plus the kinds, presets, the latest playtest and `compare` (previous run, new and gone notes) |
+| `GET /api/runs/{id}/notes` | Playtester feedback (kind, severity, text, where, by, source, shot, step, repro, verified) plus the kinds, presets, the latest playtest `compare` (previous run, new and gone notes), `challenges` (what, tries, done, fails, rate, hard) and `pass_rate` |
 | `POST /api/runs/{id}/notes` | Add a note: `{"kind","text","where","severity","screenshot":true}` |
 | `GET /api/runs/{id}/notes/{n}/replay.gd` | The note's inputs as a replay test (read token works) |
 | `GET /api/runs/{id}/replays.zip` | Every replay test on the run, in a `bmo/replays/` folder (read token works) |
@@ -24,7 +24,7 @@ routes; changing anything needs `BMO_TOKEN`.
 | `POST /api/todo.gd` | `{"todo","name"}`: a to-do list as a game test file for `bmo/tests/` |
 | `POST /api/runs/{id}/notes/{n}/verify` | Mark an agent's note as seen by a person |
 | `DELETE /api/runs/{id}/notes/{n}` | Remove a note |
-| `POST /api/runs/{id}/playtest` | Start a playtest: `{"level":"basic|todo|advanced|vision","seconds","rounds","preset","todo","script","player","scene","keep_game","seed","model","goal","mode","game"}` ([playtest.md](playtest.md)) |
+| `POST /api/runs/{id}/playtest` | Start a playtest: `{"level":"basic|todo|advanced|vision","seconds","rounds","preset","todo","script","player","scene","keep_game","seed","model","goal","mode","game","no_report"}` ([playtest.md](playtest.md)) |
 | `GET /api/info` | Runner image, limits, live runs, MCP address, and `budget`: cores and memory held by live runs out of the totals, server load per core, busy limit, default FPS cap |
 | `POST /mcp` | The MCP endpoint (see [agents.md](agents.md)) |
 

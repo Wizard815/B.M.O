@@ -33,7 +33,8 @@ All settings are environment variables, usually in `.env`.
 | `BMO_FPS_CAP` | `60` | Frame-rate cap for runs that don't set `fps_cap`, so an idle game doesn't spin the CPU. `0` = no cap |
 | `BMO_IDLE_LIFE` | `15m` | A run with no tool calls for this long ends |
 | `BMO_DIE_FAST` | `15s` | A death sooner than this after spawning is noted as "died too fast" ([playtest.md](playtest.md)) |
-| `BMO_VISION_URL` | empty (off) | The vision playtest's model server (`/v1`, e.g. Argos). See [vision.md](vision.md) for `BMO_VISION_KEY`, `BMO_VISION_SERVER`, `BMO_VISION_MODELS`, `BMO_VISION_WIDTH`, `BMO_VISION_HISTORY`, `BMO_VISION_MAX_MINUTES` |
+| `BMO_VISION_URL` | empty (off) | The vision playtest's model server (`/v1`, e.g. Argos). See [vision.md](vision.md) for `BMO_VISION_KEY`, `BMO_VISION_SERVER`, `BMO_VISION_MODELS`, `BMO_VISION_WIDTH`, `BMO_VISION_HISTORY`, `BMO_VISION_MAX_MINUTES`, `BMO_VISION_REPORT_MODEL` (the write-up) |
+| `BMO_CHALLENGE_PASS` | `0.3` | Challenges made by fewer than this share of tries (5 tries or more) get a `too_hard` note ([playtest.md](playtest.md#challenges-did-the-jump-work)) |
 | `BMO_MAX_LIFE` | `60m` | No run lives longer than this |
 | `BMO_KEEP_RUNS` | `200` | Screenshots are kept for this many recent runs; older runs keep their logs and numbers |
 | `BMO_REPO_HOSTS` | empty (any) | Comma list of git hosts runs may clone from, and download builds from |

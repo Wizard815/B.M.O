@@ -80,6 +80,9 @@ type Config struct {
 
 	// Playtests.
 	DieFast time.Duration // a death sooner than this after spawning is noted as too hard
+	// ChallengePass: a challenge made in fewer of its tries than this (after
+	// 5 tries) is noted as too hard; 0 = 0.3.
+	ChallengePass float64
 
 	// The vision playtester: a game-playing model (Lumine2) reached over
 	// an OpenAI-compatible API, Argos by default. Off when VisionURL is "".
@@ -90,6 +93,9 @@ type Config struct {
 	VisionWidth      int      // frame width sent to the model (default 640)
 	VisionHistory    int      // frames of history sent each step on an argos server (default 8)
 	VisionMaxMinutes int      // wall-clock limit for one vision playtest (default 30)
+	// VisionReportModel writes up a vision playtest afterwards: a chat model
+	// on VisionURL (e.g. Gemma on Argos). "" = no write-up.
+	VisionReportModel string
 }
 
 // UseWorkshop says whether runs go to Workshop.
@@ -224,7 +230,8 @@ type live struct {
 	wonAt   time.Time            // when the game last reported a win, under Manager.mu
 	onReady *PlaytestRequest     // playtest to start once the run is ready
 
-	lockstep bool // a vision playtest is pausing the game, under Manager.mu
+	lockstep   bool                  // a vision playtest is pausing the game, under Manager.mu
+	challenges map[string]*Challenge // the game's try/done/fail counts, under Manager.mu
 
 	build, exe string // build runs: where the build comes from, its program
 	args       []string
@@ -862,6 +869,8 @@ func (m *Manager) finish(id, reason string) store.Run {
 	m.mu.Unlock()
 	if l != nil {
 		l.cancel()
+		m.saveChallenges(id, l)
+		m.challengeNotes(id, "game")
 	}
 	r, _ := m.db.GetRun(id)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)

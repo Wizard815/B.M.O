@@ -125,12 +125,15 @@ func LabTools() []mcp.Tool {
 		{
 			Name: "bmo_start_run",
 			Description: "Start a throwaway test run and make it your current run. Clones repo at ref into a fresh container, imports it, starts Godot MCP Runtime, and waits (up to about 45 s) until it is ready. " +
-				"Leave repo out to test the built-in demo game. Returns the run id, its state and its dashboard link. If it is still importing when this returns, the next tool call waits for it.",
+				"Leave repo out to test the built-in demo game. For a game from another engine (Unity, Unreal) or an exported Godot game, set build: B.M.O starts the Linux export and you drive it from outside with run_project, take_screenshot, simulate_input (keys and screen positions), get_debug_output and stop_project; Godot-only tools (run_script, get_ui_elements, scene tools) don't work on builds. Returns the run id, its state and its dashboard link. If it is still importing when this returns, the next tool call waits for it.",
 			InputSchema: obj(map[string]any{
 				"repo":  str("Git URL over https, e.g. https://github.com/you/game or a Forgejo URL. Leave out for the demo game."),
 				"ref":   str("Branch, tag or commit to test. Default: the repo's default branch."),
 				"path":  str("Folder inside the repo that holds project.godot, when it is not at the top."),
 				"label": str("Short name shown on the dashboard, e.g. 'jump fix check'."),
+				"build": str("An exported Linux game instead of a Godot project: a link to its .zip or .tar.gz (e.g. a Forgejo release download), \"upload:<id>\" from POST /api/builds, or \"repo\" when repo holds the export. Any engine."),
+				"exe":   str("For build: the program to start, inside the build (e.g. Game.x86_64 or Game.sh). Found by itself when left out."),
+				"args":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "For build: extra command-line options for the game, e.g. [\"-skipintro\"]."},
 				"gpu":   map[string]any{"type": "string", "enum": []string{"", "nvidia"}, "description": "Leave empty for CPU rendering (fine for checking behaviour). \"nvidia\" renders on the NVIDIA P4 for real frame rates, when the lab has it turned on."},
 				"profile": map[string]any{"type": "string", "enum": []string{"server", "desktop", "laptop", "low-end", "potato"},
 					"description": "Hardware limit, to see how the game copes on a weaker machine: server (default), desktop (4 cores, 8 GB), laptop (2 cores, 4 GB), low-end (1 core, 2 GB), potato (half a core, 1 GB). Limits CPU time and memory; it does not slow the graphics card."},

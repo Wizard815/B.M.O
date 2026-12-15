@@ -124,6 +124,23 @@ func (w *Web) Handler() http.Handler {
 		}
 		writeJSON(rw, map[string]any{"runs": runs})
 	}))
+	// An exported build to test (any engine): the .zip or .tar.gz as the raw
+	// body, its file name in ?name=. Returns {"build": "upload:<id>"} for
+	// POST /api/runs.
+	mux.HandleFunc("POST /api/builds", w.need("full", func(rw http.ResponseWriter, r *http.Request) {
+		switch ct := r.Header.Get("Content-Type"); ct {
+		case "application/octet-stream", "application/zip", "application/gzip", "application/x-gzip", "application/x-tar":
+		default:
+			http.Error(rw, "send the archive as the body with Content-Type: application/octet-stream", http.StatusUnsupportedMediaType)
+			return
+		}
+		id, n, err := w.M.SaveUpload(r.URL.Query().Get("name"), r.Body)
+		if err != nil {
+			http.Error(rw, err.Error(), 400)
+			return
+		}
+		writeJSON(rw, map[string]any{"build": id, "bytes": n})
+	}))
 	mux.HandleFunc("POST /api/runs", w.need("full", func(rw http.ResponseWriter, r *http.Request) {
 		var req StartRequest
 		if err := json.NewDecoder(http.MaxBytesReader(rw, r.Body, 1<<16)).Decode(&req); err != nil {

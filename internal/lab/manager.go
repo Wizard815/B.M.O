@@ -51,6 +51,7 @@ type Config struct {
 	GodotLabel  string
 	// RunnerImageDotnet runs C# (Godot .NET) games; "" = C# games refused.
 	RunnerImageDotnet string
+	BuildMaxMB        int64 // largest build archive taken (download or upload); 0 = 4096
 	MaxRuns           int
 	MaxLife           time.Duration
 	IdleLife          time.Duration
@@ -182,6 +183,14 @@ type StartRequest struct {
 	MemoryMB int64   `json:"memory_mb"`
 	FPSCap   int     `json:"fps_cap"`
 
+	// An exported Linux game from any engine instead of a Godot project:
+	// a link to a .zip or .tar.gz, an upload ("upload:<id>"), or "repo" when
+	// the repo holds the export. Exe picks the program; Args are added to
+	// its command line (docs/builds.md).
+	Build string   `json:"build"`
+	Exe   string   `json:"exe"`
+	Args  []string `json:"args"`
+
 	// Playtest to run as soon as the run is ready, e.g. {"level":"advanced"}.
 	Playtest *PlaytestRequest `json:"playtest,omitempty"`
 }
@@ -214,6 +223,11 @@ type live struct {
 	goalAt  time.Time            // when the game last reported reaching a goal without a win, under Manager.mu
 	wonAt   time.Time            // when the game last reported a win, under Manager.mu
 	onReady *PlaytestRequest     // playtest to start once the run is ready
+
+	lockstep bool // a vision playtest is pausing the game, under Manager.mu
+
+	build, exe string // build runs: where the build comes from, its program
+	args       []string
 }
 
 // NewManager makes a manager. Runs go to Workshop when cfg.WorkshopURL is
@@ -289,6 +303,9 @@ func (m *Manager) Start(req StartRequest) (store.Run, error) {
 	if err := m.CheckRepo(req.Repo); err != nil {
 		return store.Run{}, err
 	}
+	if err := m.checkBuild(req); err != nil {
+		return store.Run{}, err
+	}
 	if req.GPU != "" && req.GPU != "nvidia" {
 		return store.Run{}, fmt.Errorf("gpu must be empty (CPU rendering) or \"nvidia\"")
 	}
@@ -346,10 +363,16 @@ func (m *Manager) Start(req StartRequest) (store.Run, error) {
 		Godot: m.cfg.GodotLabel, Status: "queued", Created: time.Now(), LastUsed: time.Now(),
 		Profile: profile, CPUs: cpus, MemoryMB: memMB, FPSCap: fps,
 	}
+	if req.Build != "" {
+		r.Godot = buildMark
+		if req.Build != "repo" && !uploadID.MatchString(req.Build) {
+			r.Repo = req.Build
+		}
+	}
 	if r.Label == "" {
 		r.Label = labelFor(req)
 	}
-	l := &live{cancel: cancel, cpus: cpus, memMB: memMB, onReady: req.Playtest}
+	l := &live{cancel: cancel, cpus: cpus, memMB: memMB, onReady: req.Playtest, build: req.Build, exe: req.Exe, args: req.Args}
 	m.active[r.ID] = l
 	m.mu.Unlock()
 	if err := m.db.PutRun(r); err != nil {
@@ -405,6 +428,17 @@ func hostLoad() (float64, bool) {
 }
 
 func labelFor(req StartRequest) string {
+	if uploadID.MatchString(req.Build) {
+		return "uploaded build"
+	}
+	if req.Build != "" && req.Build != "repo" {
+		u, _ := url.Parse(req.Build)
+		name := filepath.Base(u.Path)
+		if e := archiveExt(name); e != "" {
+			name = name[:len(name)-len(e)]
+		}
+		return name + " (build)"
+	}
 	if req.Repo == "" {
 		return "demo game"
 	}
@@ -445,10 +479,31 @@ func (m *Manager) launch(ctx context.Context, r store.Run, l *live) {
 	m.update(r.ID, func(x *store.Run) { x.Status, x.Phase, x.Started = "starting", "creating", time.Now() })
 	_ = os.MkdirAll(filepath.Join(m.runDir(r.ID), "shots"), 0o755)
 
-	var src string
-	if r.Repo != "" {
+	var src, cleanup string
+	switch {
+	case isBuild(r):
+		m.update(r.ID, func(x *store.Run) { x.Phase = "getting the build" })
+		cleanup = filepath.Join(m.runDir(r.ID), "src")
+		src = cleanup
+		var err error
+		if l.build == "repo" {
+			err = m.clone(ctx, r.Repo, r.Ref, src)
+			if err == nil && r.Path != "" {
+				src = filepath.Join(src, filepath.Clean("/"+r.Path))
+			}
+		} else {
+			err = m.fetchBuild(ctx, l.build, src)
+		}
+		if err != nil {
+			_ = os.RemoveAll(cleanup)
+			fail(err)
+			return
+		}
+		src = buildRoot(src)
+	case r.Repo != "":
 		m.update(r.ID, func(x *store.Run) { x.Phase = "cloning" })
 		src = filepath.Join(m.runDir(r.ID), "src")
+		cleanup = src
 		if err := m.clone(ctx, r.Repo, r.Ref, src); err != nil {
 			fail(err)
 			return
@@ -464,7 +519,16 @@ func (m *Manager) launch(ctx context.Context, r store.Run, l *live) {
 	}
 
 	env := []string{"BMO_RUN=" + r.ID}
-	if r.Path != "" {
+	if isBuild(r) {
+		env = append(env, "BMO_MODE=build")
+		if l.exe != "" {
+			env = append(env, "BMO_EXE="+l.exe)
+		}
+		if len(l.args) > 0 {
+			a, _ := json.Marshal(l.args)
+			env = append(env, "BMO_GAME_ARGS="+string(a))
+		}
+	} else if r.Path != "" {
 		env = append(env, "BMO_PROJECT_SUBDIR="+r.Path)
 	}
 	if r.FPSCap > 0 {
@@ -473,8 +537,8 @@ func (m *Manager) launch(ctx context.Context, r store.Run, l *live) {
 	made := func(h string) { m.update(r.ID, func(x *store.Run) { x.Container = h }) }
 	phase := func(p string) { m.update(r.ID, func(x *store.Run) { x.Phase = p }) }
 	p, err := m.host.Place(ctx, r, src, env, made, phase)
-	if src != "" {
-		_ = os.RemoveAll(src)
+	if cleanup != "" {
+		_ = os.RemoveAll(cleanup)
 	}
 	if err != nil {
 		fail(err)
@@ -488,15 +552,24 @@ func (m *Manager) launch(ctx context.Context, r store.Run, l *live) {
 	deadline := time.Now().Add(15 * time.Minute)
 	for time.Now().Before(deadline) {
 		var h struct {
-			State string `json:"state"`
-			Error string `json:"error"`
-			Tools int    `json:"tools"`
+			State  string `json:"state"`
+			Error  string `json:"error"`
+			Tools  int    `json:"tools"`
+			Engine string `json:"engine"`
 		}
 		if err := m.getJSON(ctx, r.RunnerURL+"/health", &h); err == nil {
 			switch h.State {
 			case "ready":
-				m.update(r.ID, func(x *store.Run) { x.Status, x.Phase = "running", "ready" })
-				m.refreshTools(ctx, r.RunnerURL)
+				m.update(r.ID, func(x *store.Run) {
+					x.Status, x.Phase = "running", "ready"
+					if isBuild(*x) && h.Engine != "" {
+						x.Godot = h.Engine + " " + buildMark
+					}
+				})
+				if !isBuild(r) {
+					// A build run offers a smaller set; the list agents see stays Godot's.
+					m.refreshTools(ctx, r.RunnerURL)
+				}
 				if l.onReady != nil {
 					if _, err := m.StartPlaytest(r.ID, *l.onReady, r.By+" (on start)"); err != nil {
 						log.Printf("run %s: playtest on start: %v", r.ID, err)
@@ -636,7 +709,11 @@ func tarDir(dir, prefix string, w io.Writer) error {
 		case info.Mode()&fs.ModeSymlink != 0:
 			return nil // links could point outside the project
 		case info.Mode().IsRegular():
-			if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: info.Size(), Uid: 1000, Gid: 1000, ModTime: info.ModTime()}); err != nil {
+			mode := int64(0o644)
+			if info.Mode()&0o111 != 0 {
+				mode = 0o755 // builds need their programs runnable
+			}
+			if err := tw.WriteHeader(&tar.Header{Name: name, Mode: mode, Size: info.Size(), Uid: 1000, Gid: 1000, ModTime: info.ModTime()}); err != nil {
 				return err
 			}
 			f, err := os.Open(p)

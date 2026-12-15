@@ -22,6 +22,7 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       ca-certificates curl unzip git \
       xvfb x11vnc novnc websockify \
+      xdotool x11-apps x11-xserver-utils \
       libgl1 libgl1-mesa-dri libegl1 libvulkan1 mesa-vulkan-drivers \
       libxcursor1 libxinerama1 libxrandr2 libxi6 libxkbcommon0 \
       libasound2 libpulse0 libfontconfig1 fonts-dejavu-core \

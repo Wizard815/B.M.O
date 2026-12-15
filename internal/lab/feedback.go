@@ -323,6 +323,9 @@ func (m *Manager) judge(l *live, ev gameEvent, at time.Time) []store.Note {
 	case "death":
 		m.mu.Lock()
 		since, ok := l.spawned[who]
+		if l.lockstep {
+			ok = false // the vision playtest stretches the wall clock: no fair timing
+		}
 		m.mu.Unlock()
 		fast := m.cfg.DieFast
 		if fast <= 0 {

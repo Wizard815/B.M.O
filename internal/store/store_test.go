@@ -56,3 +56,24 @@ func TestStore_NotesAreNotFiledTwice(t *testing.T) {
 		t.Fatalf("count after delete %d", r.Notes)
 	}
 }
+
+func TestStore_LevelReadsUnityAndUnrealLines(t *testing.T) {
+	for text, want := range map[string]string{
+		"NullReferenceException: Object reference not set to an instance of an object": "error",
+		"System.InvalidOperationException: bad state":                                  "error",
+		"Crash!!!":                                           "error",
+		"Received signal SIGSEGV":                            "error",
+		"LogTemp: Error: the door has no key":                "error",
+		"[2026.12.15-10.00.00:000][  0]LogCore: Error: boom": "error",
+		"Fatal error: [File:Unknown] [Line: 0]":              "error",
+		"Assertion failed: Health >= 0":                      "error",
+		"LogTemp: Warning: slow frame":                       "warning",
+		"LogTemp: Display: Error: is just a word here":       "info",
+		"No Exceptions here":                                 "info",
+		"[bmo] {\"bmo\":\"death\"}":                          "info",
+	} {
+		if got := Level(text); got != want {
+			t.Errorf("%q: %s, want %s", text, got, want)
+		}
+	}
+}

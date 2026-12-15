@@ -11,7 +11,8 @@ routes; changing anything needs `BMO_TOKEN`.
 | `GET /api/runs/{id}/samples?after=0` | Probe rows: t, launch, fps, process_ms, physics_ms, draw_calls, objects, nodes, mem_mb, vram_mb |
 | `GET /api/runs/{id}/usage?after=0` | CPU and memory readings every 2 s: at (unix ms), cores, mem_mb |
 | `GET /api/runs/{id}/shots/{n}` | Screenshot PNG |
-| `POST /api/runs` | Start a run: `{"repo","ref","path","label","gpu","profile","cpus","memory_mb","fps_cap","playtest"}`; `playtest` takes the same fields as below and starts once the game is up |
+| `POST /api/runs` | Start a run: `{"repo","ref","path","label","gpu","profile","cpus","memory_mb","fps_cap","playtest","build","exe","args"}`; `playtest` takes the same fields as below and starts once the game is up; `build` tests an exported game from any engine ([builds.md](builds.md)) |
+| `POST /api/builds?name=game.zip` | Upload a build (`.zip`, `.tar.gz`) as the raw body with `Content-Type: application/octet-stream`; returns `{"build":"upload:<id>"}` for `POST /api/runs` |
 | `POST /api/runs/{id}/stop` | End a run |
 | `GET /api/runs/{id}/notes` | Playtester feedback (kind, severity, text, where, by, source, shot, step, repro, verified) plus the kinds, presets, the latest playtest and `compare` (previous run, new and gone notes) |
 | `POST /api/runs/{id}/notes` | Add a note: `{"kind","text","where","severity","screenshot":true}` |

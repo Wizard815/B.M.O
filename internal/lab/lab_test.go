@@ -67,11 +67,12 @@ func fakeRunner(t *testing.T) *httptest.Server {
 }
 
 type fakeDocker struct {
-	mu      sync.Mutex
-	port    string
-	created []docker.Spec
-	removed []string
-	ticks   uint64
+	mu       sync.Mutex
+	port     string
+	created  []docker.Spec
+	removed  []string
+	archives [][]byte
+	ticks    uint64
 }
 
 func (f *fakeDocker) Create(_ context.Context, s docker.Spec) (string, error) {
@@ -80,9 +81,15 @@ func (f *fakeDocker) Create(_ context.Context, s docker.Spec) (string, error) {
 	f.created = append(f.created, s)
 	return "c1", nil
 }
-func (f *fakeDocker) PutArchive(context.Context, string, string, io.Reader) error { return nil }
-func (f *fakeDocker) Start(context.Context, string) error                         { return nil }
-func (f *fakeDocker) Stop(context.Context, string, time.Duration) error           { return nil }
+func (f *fakeDocker) PutArchive(_ context.Context, _ string, _ string, r io.Reader) error {
+	b, err := io.ReadAll(r)
+	f.mu.Lock()
+	f.archives = append(f.archives, b)
+	f.mu.Unlock()
+	return err
+}
+func (f *fakeDocker) Start(context.Context, string) error               { return nil }
+func (f *fakeDocker) Stop(context.Context, string, time.Duration) error { return nil }
 func (f *fakeDocker) Remove(_ context.Context, id string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()

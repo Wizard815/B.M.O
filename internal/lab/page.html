@@ -108,6 +108,9 @@ const app = $("#app");
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 let timer = null, info = null;
 
+// An exported build (any engine) rather than a Godot project.
+function isBuildRun(r) { return r.godot === "build" || / build$/.test(r.godot || ""); }
+
 async function api(path, opts={}) {
   const r = await fetch(path, {credentials:"same-origin", ...opts, headers:{"Content-Type":"application/json", ...(opts.headers||{})}});
   if (r.status === 401) { showLogin(); throw new Error("signed out"); }
@@ -166,13 +169,19 @@ async function listPage() {
   app.innerHTML = `
   <section class="card"><h2>Start a test run</h2>
     <form id="sf" class="grid form">
-      <div class="wide"><label for="repo">Git repo (leave empty for the demo game)</label><input id="repo" placeholder="https://github.com/you/game"></div>
-      <div><label for="ref">Branch, tag or commit</label><input id="ref" placeholder="main"></div>
-      <div><label for="path">Folder with project.godot</label><input id="path" placeholder="(top of repo)"></div>
+      <div class="wide"><label for="kind">What to test</label><select id="kind"><option value="">Godot project (from git)</option><option value="build">Exported game, any engine (Unity, Unreal, Godot export…)</option></select></div>
+      <div class="wide gd"><label for="repo">Git repo (leave empty for the demo game)</label><input id="repo" placeholder="https://github.com/you/game"></div>
+      <div class="gd"><label for="ref">Branch, tag or commit</label><input id="ref" placeholder="main"></div>
+      <div class="gd"><label for="path">Folder with project.godot</label><input id="path" placeholder="(top of repo)"></div>
+      <div class="wide bd" hidden><label for="blink">Link to the Linux build (.zip or .tar.gz)</label><input id="blink" placeholder="https://forgejo.example/you/game/releases/download/v1/game-linux.zip"></div>
+      <div class="wide bd" hidden><label for="bfile">…or upload it</label><input id="bfile" type="file" accept=".zip,.tgz,.tar.gz,application/zip,application/gzip"></div>
+      <div class="bd" hidden><label for="bexe">Program (found by itself)</label><input id="bexe" placeholder="Game.x86_64"></div>
+      <div class="bd" hidden><label for="bargs">Extra options (space between)</label><input id="bargs" placeholder="-skipintro"></div>
       <div><label for="gpu">Renderer</label><select id="gpu"><option value="">CPU (software)</option>${info && info.gpu ? `<option value="nvidia">NVIDIA GPU</option>` : ""}</select></div>
       <div><label for="prof">Hardware</label><select id="prof">${(info ? info.profiles : []).map(p => `<option value="${esc(p.name)}">${esc(p.name)} (${esc(p.cpus)} cores, ${Math.round(p.memory_mb/1024*10)/10} GB)</option>`).join("")}</select></div>
       <div><label for="pt0">Playtest right away</label><select id="pt0"><option value="">No</option><option value="basic">Button masher</option><option value="advanced" selected>Advanced checks</option></select></div>
-      <div><label for="cap">FPS cap (-1 = none)</label><input id="cap" type="number" min="-1" max="1000" placeholder="${info && info.budget && info.budget.fps_cap ? info.budget.fps_cap + " (default)" : "none"}"></div>
+      <p class="bd muted" hidden style="font-size:13px;grid-column:1/-1;margin:0">B.M.O plays a build from outside, like a person: keys, mouse, screenshots and the game's log. Button masher, an agent and the vision playtest work; to-do lists and advanced checks need a Godot project. The build must be a Linux export.</p>
+      <div class="gd"><label for="cap">FPS cap (-1 = none)</label><input id="cap" type="number" min="-1" max="1000" placeholder="${info && info.budget && info.budget.fps_cap ? info.budget.fps_cap + " (default)" : "none"}"></div>
       <div><button class="primary" type="submit">Start run</button></div>
       <details><summary>Exact limits instead of a preset</summary><div class="grid">
         <div><label for="cpus">CPU cores</label><input id="cpus" type="number" step="0.25" min="0.25" placeholder="e.g. 1.5"></div>
@@ -185,11 +194,32 @@ async function listPage() {
     <p class="kv">${info ? `<span>Live: <b>${info.active}</b> of ${info.max_runs}</span>${info.budget && info.budget.total_cpus ? `<span>Cores in use: <b>${Number(info.budget.used_cpus).toFixed(1)}</b> of ${Number(info.budget.total_cpus).toFixed(1)}</span>` : ""}${info.budget && info.budget.load_per_core !== undefined ? `<span>Server load: <b>${Number(info.budget.load_per_core).toFixed(2)}</b> per core${info.budget.busy_load ? ` (new runs wait above ${Number(info.budget.busy_load).toFixed(2)})` : ""}</span>` : ""}<span>Godot <b>${esc(info.godot)}</b></span><span>Runs end after <b>${esc(info.idle_life)}</b> idle or <b>${esc(info.max_life)}</b> in all</span><span>MCP for agents: <b>${esc(info.mcp_url)}</b></span>` : ""}</p>
     <div style="overflow-x:auto"><table><thead><tr><th>Run</th><th>State</th><th>Started by</th><th>Frame rate (avg / low)</th><th>Peak CPU / RAM</th><th>Errors</th><th>Notes</th><th>Steps</th><th>Length</th><th>When</th></tr></thead><tbody id="rows"><tr><td colspan="10" class="muted">Loading…</td></tr></tbody></table></div>
   </section>`;
+  $("#kind").onchange = () => {
+    const b = $("#kind").value === "build";
+    document.querySelectorAll("#sf .gd").forEach(el => el.hidden = b);
+    document.querySelectorAll("#sf .bd").forEach(el => el.hidden = !b);
+    const adv = $("#pt0").querySelector('option[value="advanced"]');
+    adv.hidden = b; if (b && $("#pt0").value === "advanced") $("#pt0").value = "basic";
+  };
   $("#sf").onsubmit = async e => {
     e.preventDefault();
     const st = $("#sfst"); st.textContent = "Starting…"; st.className = "status";
     try {
-      const r = await api("/api/runs", {method:"POST", body:JSON.stringify({repo:$("#repo").value.trim(), ref:$("#ref").value.trim(), path:$("#path").value.trim(), gpu:$("#gpu").value,
+      const isBuild = $("#kind").value === "build";
+      let build = "";
+      if (isBuild) {
+        const f = $("#bfile").files[0];
+        if (f) {
+          st.textContent = `Uploading ${f.name} (${Math.round(f.size/1048576)} MB)…`;
+          build = (await api("/api/builds?name=" + encodeURIComponent(f.name), {method:"POST", body:f, headers:{"Content-Type":"application/octet-stream"}})).build;
+        } else build = $("#blink").value.trim();
+        if (!build) throw new Error("Give a link to the Linux build, or pick the file to upload.");
+        st.textContent = "Starting…";
+      }
+      const r = await api("/api/runs", {method:"POST", body:JSON.stringify({
+        repo: isBuild ? "" : $("#repo").value.trim(), ref: isBuild ? "" : $("#ref").value.trim(), path: isBuild ? "" : $("#path").value.trim(),
+        build, exe: isBuild ? $("#bexe").value.trim() : "", args: isBuild ? $("#bargs").value.split(/\s+/).filter(Boolean) : [],
+        gpu:$("#gpu").value,
         profile:$("#prof").value, cpus:Number($("#cpus").value)||0, memory_mb:Number($("#mem").value)||0, fps_cap:Number($("#cap").value)||0,
         playtest: $("#pt0").value ? {level:$("#pt0").value} : undefined})});
       location.hash = "#/runs/" + r.id;
@@ -478,10 +508,14 @@ async function runPage(id) {
       <span style="margin-left:auto"></span>
       ${["queued","starting","running"].includes(r.status) ? `<button class="danger" id="stop">Stop run</button>` : ""}</div>
       <p class="kv" style="margin:10px 0 0"><span>Run <b>${esc(r.id)}</b></span><span>Started by <b>${esc(r.by)}</b></span>
-      <span>Project <b>${r.repo ? esc(r.repo) + (r.ref ? " @ " + esc(r.ref) : "") : "demo game"}</b>${r.path ? " / " + esc(r.path) : ""}</span>
-      <span>Renderer <b>${r.gpu === "nvidia" ? "NVIDIA GPU" : "CPU (software, frame rates are not real-world)"}</b></span><span>Hardware <b>${esc(hw(r))}</b></span><span>Godot <b>${esc(r.godot)}</b></span>
+      <span>${isBuildRun(r) ? "Build" : "Project"} <b>${r.repo ? esc(r.repo) + (r.ref ? " @ " + esc(r.ref) : "") : (isBuildRun(r) ? "uploaded" : "demo game")}</b>${r.path ? " / " + esc(r.path) : ""}</span>
+      <span>Renderer <b>${r.gpu === "nvidia" ? "NVIDIA GPU" : "CPU (software, frame rates are not real-world)"}</b></span><span>Hardware <b>${esc(hw(r))}</b></span><span>${isBuildRun(r) ? "Engine" : "Godot"} <b>${esc(r.godot)}</b></span>
       <span>Length <b>${dur(r.started, r.ended)}</b></span></p>
       ${r.error ? `<p class="err" role="alert" style="margin:10px 0 0">${esc(r.error)}</p>` : (r.status === "done" && r.phase && r.phase !== "ready" ? `<p class="muted" style="margin:10px 0 0">${esc(r.phase)}</p>` : "")}`;
+    document.querySelectorAll('[data-level="todo"],[data-level="advanced"]').forEach(btn => {
+      btn.disabled = isBuildRun(r);
+      if (isBuildRun(r)) btn.title = "Needs a Godot project: this run is an exported build";
+    });
     if ($("#stop")) $("#stop").onclick = async () => { $("#stop").disabled = true; $("#stop").textContent = "Stopping…"; await api(`/api/runs/${id}/stop`, {method:"POST"}).catch(() => {}); tick(); };
     $("#tiles").innerHTML = [
       ["Average FPS", fmt(r.avg_fps, 1)], ["Lowest FPS", fmt(r.min_fps, 1)], ["Slowest process", r.max_process_ms ? fmt(r.max_process_ms, 1) + " ms" : "–"],
@@ -517,7 +551,7 @@ async function runPage(id) {
 
     const sm = await api(`/api/runs/${id}/samples?after=${sampleAfter}`);
     if (sm.samples.length) { samples = samples.concat(sm.samples); sampleAfter = sm.samples[sm.samples.length-1].n; }
-    drawChart(samples);
+    drawChart(samples, isBuildRun(r));
     const us = await api(`/api/runs/${id}/usage?after=${usageAfter}`);
     if (us.usage.length) { usage = usage.concat(us.usage); usageAfter = us.usage[us.usage.length-1].n; }
     drawUsage(usage, r);
@@ -530,9 +564,9 @@ async function runPage(id) {
 }
 
 /* FPS over time: one continuous time axis across launches of the game. */
-function drawChart(samples) {
+function drawChart(samples, build) {
   const el = $("#chart");
-  if (!samples.length) { el.innerHTML = `<div class="placeholder" style="aspect-ratio:2/1">No samples yet. They start when the game runs (run_project).</div>`; return; }
+  if (!samples.length) { el.innerHTML = `<div class="placeholder" style="aspect-ratio:2/1">${build ? "No frame rate for exported builds: B.M.O can't look inside them. CPU and memory are below." : "No samples yet. They start when the game runs (run_project)."}</div>`; return; }
   const W = 640, H = 300, L = 44, R = 44, T = 14, B = 34;
   let offset = 0, prevLaunch = samples[0].launch, prevT = 0;
   const pts = samples.map(s => {

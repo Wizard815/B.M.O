@@ -10,7 +10,7 @@ public partial class Player : CharacterBody2D
 
     public override void _Ready()
     {
-        GD.Print("[bmo] {\"event\":\"spawn\",\"hp\":" + Health + "}");
+        GD.Print("[bmo] {\"bmo\":\"spawn\",\"who\":\"player\"}");
     }
 
     public override void _PhysicsProcess(double delta)
@@ -25,11 +25,12 @@ public partial class Player : CharacterBody2D
 
     public void Hit(int amount)
     {
+        int before = Health;
         Health -= amount;
-        GD.Print("[bmo] {\"event\":\"damage\",\"amount\":" + amount + ",\"hp\":" + Health + "}");
+        GD.Print("[bmo] {\"bmo\":\"damage\",\"who\":\"player\",\"before\":" + before + ",\"amount\":" + amount + ",\"after\":" + Health + ",\"max\":" + MaxHealth + "}");
         if (Health <= 0)
         {
-            GD.Print("[bmo] {\"event\":\"death\"}");
+            GD.Print("[bmo] {\"bmo\":\"death\",\"who\":\"player\"}");
             Health = MaxHealth;
             Position = new Vector2(480, 270);
         }

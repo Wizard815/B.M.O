@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -419,8 +420,36 @@ func Level(text string) string {
 		return "error"
 	case strings.HasPrefix(t, "WARNING:"), strings.HasPrefix(t, "USER WARNING:"), strings.HasPrefix(t, "SCRIPT WARNING:"):
 		return "warning"
+	// Exported builds from other engines (build runs):
+	// Unity: "NullReferenceException: ...", native crash reports.
+	case unityException.MatchString(t), strings.HasPrefix(t, "Crash!!!"), strings.Contains(t, "Received signal SIGSEGV"),
+		strings.Contains(t, "Caught signal"), strings.Contains(t, "Native Crash Reporting"):
+		return "error"
+	// Unreal: "LogFoo: Error: ...", fatal errors, failed checks.
+	case strings.HasPrefix(unrealLevel(t), "Error"), strings.Contains(t, "Fatal error:"),
+		strings.Contains(t, "Assertion failed:"), strings.Contains(t, "=== Critical error: ==="):
+		return "error"
+	case unrealLevel(t) == "Warning":
+		return "warning"
 	}
 	return "info"
+}
+
+var (
+	unityException = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.]*Exception(: |$)`)
+	unrealLog      = regexp.MustCompile(`^(?:\[[^\]]*\])*Log[A-Za-z0-9_]+: (Error|Warning|Fatal): `)
+)
+
+// unrealLevel is the verbosity of an Unreal log line ("LogFoo: Error: ..."),
+// or "".
+func unrealLevel(t string) string {
+	if m := unrealLog.FindStringSubmatch(t); m != nil {
+		if m[1] == "Fatal" {
+			return "Error"
+		}
+		return m[1]
+	}
+	return ""
 }
 
 // AddLogs appends log lines and counts errors and warnings on the run.

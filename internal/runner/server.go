@@ -27,6 +27,7 @@ type Caller interface {
 // Server is the runner's HTTP API on port 7070.
 type Server struct {
 	ProjectDir string
+	Engine     string // for build runs: the engine that made the build
 	Watcher    *Watcher
 
 	mu      sync.Mutex
@@ -87,7 +88,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		writeJSON(w, map[string]any{"state": s.state, "error": s.errText, "tools": len(s.tools), "project": s.ProjectDir})
+		writeJSON(w, map[string]any{"state": s.state, "error": s.errText, "tools": len(s.tools), "project": s.ProjectDir, "engine": s.Engine})
 	})
 	mux.HandleFunc("GET /tools", func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
@@ -139,6 +140,10 @@ func (s *Server) call(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if tool == nil {
+		if s.Engine != "" {
+			writeJSON(w, mcp.ErrorResult(req.Name+" needs a Godot project; this run is an exported "+s.Engine+" build, played from outside: use run_project, take_screenshot, simulate_input (keys and screen positions), get_debug_output and stop_project"))
+			return
+		}
 		writeJSON(w, mcp.ErrorResult("no tool named "+req.Name))
 		return
 	}

@@ -60,6 +60,7 @@ func list(k string) []string {
 
 func main() {
 	cpus, _ := strconv.ParseFloat(env("BMO_RUN_CPUS", "2"), 64)
+	buildMax, _ := strconv.ParseInt(env("BMO_BUILD_MAX_MB", "4096"), 10, 64)
 	cfg := lab.Config{
 		Addr:              env("BMO_ADDR", ":8070"),
 		DataDir:           env("BMO_DATA", "/data"),
@@ -73,6 +74,7 @@ func main() {
 		Network:           env("BMO_RUN_NETWORK", ""),
 		RunnerImage:       env("BMO_RUNNER_IMAGE", "bmo-runner:4.7.2"),
 		GodotLabel:        env("BMO_GODOT", "4.7.2"),
+		BuildMaxMB:        buildMax,
 		RunnerImageDotnet: env("BMO_RUNNER_IMAGE_DOTNET", env("BMO_RUNNER_IMAGE", "bmo-runner:4.7.2")+"-dotnet"),
 		MaxRuns:           envInt("BMO_MAX_RUNS", 3),
 		MaxLife:           envDur("BMO_MAX_LIFE", 60*time.Minute),

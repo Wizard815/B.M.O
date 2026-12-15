@@ -80,6 +80,7 @@ with no repo to try the demo game. Then connect an agent: see
 - [docs/playtest.md](docs/playtest.md): playtests (button masher, to-do list, advanced checks, an agent) and playtester feedback
 - [docs/vision.md](docs/vision.md): a game-playing model (Lumine2) plays by sight in lockstep; Argos and official-server setups
 - [docs/dotnet.md](docs/dotnet.md): C# games (the .NET runner)
+- [docs/builds.md](docs/builds.md): any engine: exported Linux builds from Unity, Unreal or Godot
 - [docs/agents.md](docs/agents.md): connect Hermes, Claude Code, Studio and Forgejo CI
 - [docs/config.md](docs/config.md): every `BMO_*` setting
 - [docs/gpu.md](docs/gpu.md): real frame rates on the NVIDIA P4

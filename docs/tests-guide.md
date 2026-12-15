@@ -15,6 +15,10 @@ shop, doors, goals.
 The templates are also on the dashboard (the links under each level), at
 `GET /api/templates/<name>`, and over MCP with `bmo_template`.
 
+Games from other engines (Unity, Unreal) or exported Godot games: levels 1,
+4 and 5 work on the Linux build, played from outside. See
+[builds.md](builds.md).
+
 ## Universal or per game
 
 - **Universal, no work:** levels 1 and 3, the preset tests (menus,

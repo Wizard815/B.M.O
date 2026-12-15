@@ -36,7 +36,8 @@ All settings are environment variables, usually in `.env`.
 | `BMO_VISION_URL` | empty (off) | The vision playtest's model server (`/v1`, e.g. Argos). See [vision.md](vision.md) for `BMO_VISION_KEY`, `BMO_VISION_SERVER`, `BMO_VISION_MODELS`, `BMO_VISION_WIDTH`, `BMO_VISION_HISTORY`, `BMO_VISION_MAX_MINUTES` |
 | `BMO_MAX_LIFE` | `60m` | No run lives longer than this |
 | `BMO_KEEP_RUNS` | `200` | Screenshots are kept for this many recent runs; older runs keep their logs and numbers |
-| `BMO_REPO_HOSTS` | empty (any) | Comma list of git hosts runs may clone from |
+| `BMO_REPO_HOSTS` | empty (any) | Comma list of git hosts runs may clone from, and download builds from |
+| `BMO_BUILD_MAX_MB` | `4096` | Largest build archive (download or upload); unpacked it may be four times that ([builds.md](builds.md)) |
 | `BMO_GIT_TOKEN` | empty | Read-only token for private repos |
 | `BMO_GIT_TOKEN_HOSTS` | empty | Hosts the token is sent to; it is never sent anywhere else |
 | `BMO_GPU` | empty | Standalone only: `nvidia` allows GPU runs; see [gpu.md](gpu.md) |

@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"io/fs"
@@ -45,8 +46,10 @@ func main() {
 	godotLog := filepath.Join(logs, "godot.log")
 	importLog := filepath.Join(logs, "import.log")
 	mcpLog := filepath.Join(logs, "mcp.log")
+	gameLog := filepath.Join(logs, "game.log")
+	buildMode := os.Getenv("BMO_MODE") == "build"
 
-	w := runner.NewWatcher(map[string]string{"godot": godotLog, "import": importLog, "mcp": mcpLog}, perfFile)
+	w := runner.NewWatcher(map[string]string{"godot": godotLog, "import": importLog, "mcp": mcpLog, "game": gameLog}, perfFile)
 	srv := &runner.Server{Watcher: w}
 	srv.SetState("preparing", "")
 	stop := make(chan struct{})
@@ -60,6 +63,7 @@ func main() {
 	}()
 
 	var children []*exec.Cmd
+	var build *runner.Build
 	fail := func(format string, a ...any) {
 		srv.SetState("failed", fmt.Sprintf(format, a...))
 	}
@@ -77,6 +81,18 @@ func main() {
 			}
 		}
 		root := filepath.Join(work, "project")
+		if buildMode {
+			b, err := startBuild(root, display, screen, gameLog, w)
+			if err != nil {
+				fail("%v", err)
+				return
+			}
+			children = append(children, startDisplay(display, screen)...)
+			build = b
+			srv.ProjectDir, srv.Engine = root, b.Engine
+			srv.SetReady(b, b.Tools())
+			return
+		}
 		if _, err := os.Stat(root); os.IsNotExist(err) {
 			w.Note("runner", "no project was copied in; using the built-in demo game")
 			if err := copyDir(demo, root); err != nil {
@@ -106,13 +122,7 @@ func main() {
 			w.Note("runner", "frame rate capped at "+fps+" FPS")
 		}
 
-		// Virtual display, VNC on it, and noVNC for the dashboard.
-		children = append(children, start("Xvfb", display, "-screen", "0", screen, "-nolisten", "tcp"))
-		time.Sleep(700 * time.Millisecond)
-		if env("BMO_VNC", "1") == "1" {
-			children = append(children, start("x11vnc", "-display", display, "-forever", "-shared", "-nopw", "-quiet", "-rfbport", "5900", "-localhost"))
-			children = append(children, start("websockify", "--web", "/usr/share/novnc", "6080", "localhost:5900"))
-		}
+		children = append(children, startDisplay(display, screen)...)
 
 		srv.SetState("importing", "")
 		if err := importProject(godot, dir, importLog); err != nil {
@@ -168,12 +178,54 @@ func main() {
 
 	<-sig
 	close(stop)
+	if build != nil {
+		build.Stop()
+	}
 	for _, c := range children {
 		if c != nil && c.Process != nil {
 			_ = c.Process.Signal(syscall.SIGTERM)
 		}
 	}
 	time.Sleep(500 * time.Millisecond)
+}
+
+// startDisplay starts the virtual display, VNC on it, and noVNC for the
+// dashboard's live view.
+func startDisplay(display, screen string) []*exec.Cmd {
+	out := []*exec.Cmd{start("Xvfb", display, "-screen", "0", screen, "-nolisten", "tcp")}
+	time.Sleep(700 * time.Millisecond)
+	if env("BMO_VNC", "1") == "1" {
+		out = append(out, start("x11vnc", "-display", display, "-forever", "-shared", "-nopw", "-quiet", "-rfbport", "5900", "-localhost"))
+		out = append(out, start("websockify", "--web", "/usr/share/novnc", "6080", "localhost:5900"))
+	}
+	return out
+}
+
+// startBuild sets up an exported game from any engine (BMO_MODE=build):
+// the run's project folder holds the build, BMO_EXE may name its program,
+// BMO_GAME_ARGS (a JSON list) adds command-line options.
+func startBuild(root, display, screen, gameLog string, w *runner.Watcher) (*runner.Build, error) {
+	if _, err := os.Stat(root); err != nil {
+		return nil, fmt.Errorf("no build was copied in")
+	}
+	runner.MakeRunnable(root)
+	exe, engine, err := runner.FindBuild(root, os.Getenv("BMO_EXE"))
+	if err != nil {
+		return nil, err
+	}
+	var extra []string
+	if a := os.Getenv("BMO_GAME_ARGS"); a != "" {
+		if err := json.Unmarshal([]byte(a), &extra); err != nil {
+			return nil, fmt.Errorf("BMO_GAME_ARGS is not a JSON list of strings: %v", err)
+		}
+	}
+	sw, sh := 1280, 720
+	_, _ = fmt.Sscanf(screen, "%dx%d", &sw, &sh)
+	_ = os.WriteFile(gameLog, nil, 0o644)
+	rel, _ := filepath.Rel(root, exe)
+	w.Note("runner", fmt.Sprintf("exported %s build; the game is %s", engine, rel))
+	return &runner.Build{Root: root, Exe: exe, Engine: engine, Args: extra, Display: display, W: sw, H: sh,
+		LogPath: gameLog, X: runner.RealX{Display: display}, Note: func(s string) { w.Note("runner", s) }}, nil
 }
 
 func start(name string, args ...string) *exec.Cmd {

@@ -191,6 +191,9 @@ func (m *Manager) StartPlaytest(id string, req PlaytestRequest, by string) (<-ch
 	if !r.Active() {
 		return nil, fmt.Errorf("run %s has ended (%s); start a new one to playtest", id, r.Status)
 	}
+	if isBuild(r) && !buildLevels[req.Level] {
+		return nil, fmt.Errorf("run %s is an exported build: it can have the basic or vision playtest, or an agent; %s looks inside a Godot game, so it needs a Godot project", id, req.Level)
+	}
 	p := &PlaytestStatus{Level: req.Level, By: clip(by, 60), State: "running", Started: time.Now(), done: make(chan struct{})}
 	m.mu.Lock()
 	if old := m.tests[id]; old != nil && old.State == "running" {
@@ -217,7 +220,7 @@ func (m *Manager) StartPlaytest(id string, req PlaytestRequest, by string) (<-ch
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), limit)
 		defer cancel()
-		t := &tester{m: m, id: id, req: req, p: p, by: "bmo-bot " + req.Level, ctx: ctx}
+		t := &tester{m: m, id: id, req: req, p: p, by: "bmo-bot " + req.Level, ctx: ctx, build: isBuild(r)}
 		err := t.run(steps)
 		m.mu.Lock()
 		p.Ended = time.Now()
@@ -245,6 +248,7 @@ type tester struct {
 	relaunch  int
 	scan      scanResult
 	firstDied bool
+	build     bool // an exported build: the bot plays from outside (runner's bmo_bot)
 }
 
 func (t *tester) did(format string, a ...any) {
@@ -282,6 +286,9 @@ func (t *tester) noteFrom(src, kind, text, where string, shot int, severity stri
 // noteFull files a note as the bot.
 func (t *tester) noteFull(n store.Note) {
 	n.RunID, n.By = t.id, t.by
+	if t.build {
+		n.Repro = "" // replays are GDScript; a build can't take them
+	}
 	if n.Source == "" {
 		n.Source = "bot"
 	}
@@ -346,7 +353,15 @@ func (t *tester) bot(job string, cfg map[string]any, src string, timeout time.Du
 	if t.req.Player != "" {
 		cfg["player"] = t.req.Player
 	}
-	obj, isErr, text, err := t.call("run_script", map[string]any{"script": fillBot(job, cfg, src), "timeout": timeout.Milliseconds()})
+	var obj map[string]any
+	var isErr bool
+	var text string
+	var err error
+	if t.build {
+		obj, isErr, text, err = t.call("bmo_bot", map[string]any{"job": job, "config": cfg})
+	} else {
+		obj, isErr, text, err = t.call("run_script", map[string]any{"script": fillBot(job, cfg, src), "timeout": timeout.Milliseconds()})
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -594,7 +609,14 @@ func (t *tester) run(steps []todoStep) error {
 		return fmt.Errorf("the bot couldn't look at the game: %v", err)
 	}
 	remarshal(res, &t.scan)
-	t.did("Looked at the screen: %d buttons, %s", len(t.scan.Buttons), playerWord(t.scan))
+	if t.build {
+		for _, is := range t.scan.Issues {
+			t.note(is.Kind, is.Text, is.Where, shot)
+		}
+		t.did("Looked at the screen. This is an exported build, so B.M.O plays it from outside like a person: keys, mouse and screenshots")
+	} else {
+		t.did("Looked at the screen: %d buttons, %s", len(t.scan.Buttons), playerWord(t.scan))
+	}
 	if deep {
 		for _, is := range t.scan.Issues {
 			t.note(is.Kind, is.Text, is.Where, shot)
@@ -620,8 +642,10 @@ func (t *tester) run(steps []todoStep) error {
 	}
 
 	// 5. Preset test, pasted script, and the game's own tests.
-	if err := t.scripts(); err != nil {
-		return err
+	if !t.build {
+		if err := t.scripts(); err != nil {
+			return err
+		}
 	}
 	t.shot("end")
 	t.did("Done: %d new notes", t.found())

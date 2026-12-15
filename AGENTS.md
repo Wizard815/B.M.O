@@ -10,7 +10,7 @@ Dashboard. Go 1.24, one module, no build step for the page
 | Path | What |
 | --- | --- |
 | `cmd/bmo` | the lab: config from `BMO_*`, startup, shutdown |
-| `cmd/bmo-runner` | runs inside each run container: display, noVNC, import, MCP Runtime |
+| `cmd/bmo-runner` | runs inside each run container: display, noVNC, import, MCP Runtime; `BMO_MODE=build` runs an exported game from any engine instead (`internal/runner/build.go`, `docs/builds.md`) |
 | `internal/lab` | run manager, MCP endpoint, API, dashboard, login; where runs live: `host.go` (own Docker), `workshop.go` (Workshop); playtests and feedback: `playtest.go`, `playtest_bot.gd` (the in-game bot), `feedback.go`; a model playing by sight: `vision.go` |
 | `internal/runner` | project prep (probe autoload, file log), log and probe feeds, runner API |
 | `internal/docker` | minimal Docker Engine API client |
@@ -40,6 +40,10 @@ Dashboard. Go 1.24, one module, no build step for the page
   model call; its key goes to that URL only and is scrubbed from errors. A
   model's reply can only press keys from Lumine2's key list
   (`parseLumine`); anything else is refused, never run.
+- **Builds are played from outside.** A build run gets only keys, mouse
+  and screenshots (xdotool, xwd) and its own output; nothing goes into the
+  game. Archives unpack inside the run folder only (no links, size cap), and
+  build links follow the same host list and token rules as git.
 - **Dependencies pinned** to exact versions at least two weeks old.
 - New behaviour gets a test (`go test ./...`), security rules especially.
   Test names: `TestLab_*`, `TestRunner_*`, `TestStore_*`, `TestDocker_*`, `TestMCP_*`.

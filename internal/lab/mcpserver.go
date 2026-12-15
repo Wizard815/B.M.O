@@ -316,8 +316,15 @@ func (s *MCPServer) call(ctx context.Context, ss *session, name string, rawArgs 
 				return errResult("playtest must be an object like {\"level\": \"advanced\"}")
 			}
 		}
+		var gameArgs []string
+		if raw, ok := args["args"]; ok && string(raw) != "null" {
+			if err := json.Unmarshal(raw, &gameArgs); err != nil {
+				return errResult("args must be a list of strings")
+			}
+		}
 		r, err := s.M.Start(StartRequest{Repo: getStr("repo"), Ref: getStr("ref"), Path: getStr("path"), Label: getStr("label"), GPU: getStr("gpu"), By: ss.client,
-			Profile: getStr("profile"), CPUs: cpus, MemoryMB: mem, FPSCap: fpsCap, Playtest: pt})
+			Profile: getStr("profile"), CPUs: cpus, MemoryMB: mem, FPSCap: fpsCap, Playtest: pt,
+			Build: getStr("build"), Exe: getStr("exe"), Args: gameArgs})
 		if err != nil {
 			return errResult("%v", err)
 		}

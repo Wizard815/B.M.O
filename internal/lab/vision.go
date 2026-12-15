@@ -449,6 +449,19 @@ func (t *tester) vision() error {
 	if res, err := t.bot("scan", nil, "", 20*time.Second); err == nil {
 		remarshal(res, &t.scan)
 	}
+	t.m.mu.Lock()
+	if l := t.m.active[t.id]; l != nil {
+		l.lockstep = true
+	}
+	t.m.mu.Unlock()
+	defer func() {
+		t.pullNow() // judge the last lines while timing is still off
+		t.m.mu.Lock()
+		if l := t.m.active[t.id]; l != nil {
+			l.lockstep = false
+		}
+		t.m.mu.Unlock()
+	}()
 	res, err := t.bot("vstart", map[string]any{"width": width, "health": t.scan.Health, "resources": t.scan.Resources}, "", 30*time.Second)
 	if err != nil {
 		if gameGone(err.Error()) {

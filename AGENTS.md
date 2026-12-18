@@ -11,7 +11,7 @@ Dashboard. Go 1.24, one module, no build step for the page
 | --- | --- |
 | `cmd/bmo` | the lab: config from `BMO_*`, startup, shutdown |
 | `cmd/bmo-runner` | runs inside each run container: display, noVNC, import, MCP Runtime; `BMO_MODE=build` runs an exported game from any engine instead (`internal/runner/build.go`, `docs/builds.md`) |
-| `internal/lab` | run manager, MCP endpoint, API, dashboard, login; where runs live: `host.go` (own Docker), `workshop.go` (Workshop); playtests and feedback: `playtest.go`, `playtest_bot.gd` (the in-game bot), `feedback.go`; a model playing by sight: `vision.go` |
+| `internal/lab` | run manager, MCP endpoint, API, dashboard, login; where runs live: `host.go` (own Docker), `workshop.go` (Workshop); playtests and feedback: `playtest.go`, `playtest_bot.gd` (the in-game bot), `feedback.go`; a model playing by sight: `vision.go`; write-ups `writeup.go`, the to-do helper `todohelp.go`, schedules and the watcher `schedule.go`, videos `video.go` (runner side `internal/runner/video.go`) |
 | `internal/runner` | project prep (probe autoload, file log), log and probe feeds, runner API |
 | `internal/docker` | minimal Docker Engine API client |
 | `internal/store` | SQLite: runs, steps, logs, samples, CPU and memory readings |
@@ -36,12 +36,16 @@ Dashboard. Go 1.24, one module, no build step for the page
 - **Playtest steps never become code.** To-do lines are parsed into a fixed
   list of bot calls with quoted strings; unknown lines are refused. Notes are
   data: a game or agent can only pick a listed kind.
-- **Models only through `BMO_VISION_URL`.** The vision playtest is the only
-  model call; its key goes to that URL only and is scrubbed from errors. A
-  model's reply can only press keys from Lumine2's key list
-  (`parseLumine`); anything else is refused, never run. The write-up
-  (`BMO_VISION_REPORT_MODEL`, same URL and key) only files notes: a listed
-  kind and severity, source `model`, unverified until Wizard says so.
+- **Models only through `BMO_VISION_URL` and `BMO_MODEL_URL`.** Keys go
+  to their URL only and are scrubbed from errors. Every reply is data:
+  Lumine2 can only press keys from its key list (`parseLumine`); the
+  write-up (`BMO_REPORT_MODEL`) only files notes of a listed kind and
+  severity, source `model`, unverified until Wizard says so; the helper's
+  to-do lines must each parse or are dropped; the watcher only picks from
+  `WatchChoices`, one follow-up per scheduled run. Nothing a model writes
+  is run as code.
+- **Schedules never bog down the server:** one scheduled run at a time, no
+  start while busy (`busyWhy`), reruns only for the lab's faults.
 - **Builds are played from outside.** A build run gets only keys, mouse
   and screenshots (xdotool, xwd) and its own output; nothing goes into the
   game. Archives unpack inside the run folder only (no links, size cap), and

@@ -3,37 +3,46 @@ package lab
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/jpeg"
+	"image/png"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
 	"github.com/wizard815/bmo/internal/store"
 )
 
-// The vision playtest's write-up. Lumine2 only plays: it answers with key
-// presses and short thoughts. After it plays, a chat model on the same
-// server (BMO_VISION_REPORT_MODEL, e.g. Gemma on Argos) reads what happened
-// (its thoughts, deaths, errors, challenges, B.M.O's own notes and a few
-// frames) and writes notes like a playtester would. Its notes are data: a
-// listed kind and plain text, filed unverified until a person sees them too.
+// Write-ups. The bots and Lumine2 only play: they press keys and B.M.O's
+// checks file notes. After a playtest, a chat model (BMO_REPORT_MODEL, e.g.
+// Gemma on Argos) reads what happened (what the tester did, step results,
+// deaths, errors, challenges, B.M.O's own notes, a few screenshots, and for
+// level 5 the player's thoughts) and writes notes like a playtester would.
+// Its notes are data: a listed kind and plain text, filed unverified until
+// a person sees them too.
 
-// playRecord is what a vision playtest saw, for the write-up.
+// playRecord is what a playtest saw, for the write-up.
 type playRecord struct {
-	Game, Goal, Model, Stop string
-	Seconds                 float64
-	Steps, Idle             int
-	Thoughts                []string // "12.4 s: I need to jump the gap"
-	Deaths                  []float64
-	Keys                    string
-	Frames                  []string // JPEG base64, oldest first
+	Level, Game, Goal, Model, Stop string
+	Seconds                        float64
+	Steps, Idle                    int
+	Thoughts                       []string // "12.4 s: I need to jump the gap"
+	Deaths                         []float64
+	Keys                           string
+	Frames                         []string // JPEG base64, oldest first
+	Did                            []string // what the tester did (levels 1 to 3)
+	Metrics                        map[string]any
 }
 
 type writeupReply struct {
 	Summary string   `json:"summary"`
 	Worked  []string `json:"worked"`
+	TestFix []string `json:"test_fixes"`
 	Notes   []struct {
 		Kind     string  `json:"kind"`
 		Severity string  `json:"severity"`
@@ -42,31 +51,50 @@ type writeupReply struct {
 	} `json:"notes"`
 }
 
+// levelWords says to the model what kind of tester played.
+var levelWords = map[string]string{
+	"basic":    "a button masher: a bot pressed random keys and buttons, then B.M.O's checks looked for crashes, errors, frame drops and stuck screens",
+	"todo":     "a to-do list: a bot followed fixed steps someone wrote; each step passed (✓) or failed (✗)",
+	"advanced": "advanced checks: a bot looked inside the game (buttons, player, health, resources), mashed buttons and ran the game's own test scripts",
+	"vision":   "a vision model playing by sight; you also get the player's own thoughts with game times",
+}
+
 const writeupSystem = `You are a game playtester writing feedback for the game's developer.
-An AI player (a vision model) just played the game. You get the record of that session: the player's own thoughts with game times, deaths, errors, challenge counts, notes B.M.O's checks already made, and a few screenshots (start, middle, end).
+An automated tester just played the game. It was %s. You get the record of that session: what the tester did, deaths, errors, challenge counts, notes B.M.O's checks already made, and a few screenshots (start, middle, end).
 
 Write what a careful human tester would tell the developer: what worked, what was confusing, where the player got stuck or died, visual problems you can see in the screenshots, controls that seemed not to respond, and challenges that look too hard or too easy.
-Only write what the record or the screenshots show. Don't repeat B.M.O's notes. If the player clearly didn't understand the game at all, say so once instead of blaming the game.
+Only write what the record or the screenshots show. Don't repeat B.M.O's notes. A bot or model that clearly didn't understand the game is not the game's fault: say so once.
+When a test step failed, say in test_fixes whether it looks like a game bug or a wrong test (a wrong button name, a wait that is too short, a check on the wrong node), and how to fix the test line.
 
 Answer with JSON only, no other text:
-{"summary": "2 to 4 plain sentences", "worked": ["short things that worked"], "notes": [{"kind": "<kind>", "severity": "minor|major|blocker", "text": "one or two plain sentences", "at_s": <game seconds or 0>}]}
+{"summary": "2 to 4 plain sentences", "worked": ["short things that worked"], "test_fixes": ["step 3: the button is called Start, not Play"], "notes": [{"kind": "<kind>", "severity": "minor|major|blocker", "text": "one or two plain sentences", "at_s": <game seconds or 0>}]}
 At most 8 notes. Kinds:
 %s`
 
-// writeUp asks the report model about a vision playtest and files its notes.
+// writeUp asks the report model about a playtest and files its notes.
 func (t *tester) writeUp(rec playRecord) {
 	cfg := t.m.cfg
-	if cfg.VisionReportModel == "" || cfg.VisionURL == "" || t.req.NoReport {
+	if base, _ := cfg.chatURL(); cfg.ReportModel == "" || base == "" || t.req.NoReport {
 		return
+	}
+	if rec.Level == "" {
+		rec.Level = t.req.Level
 	}
 	var kinds []string
 	for _, k := range NoteKinds {
 		kinds = append(kinds, fmt.Sprintf("- %s: %s", k.Name, k.Label))
 	}
-	system := fmt.Sprintf(writeupSystem, strings.Join(kinds, "\n"))
+	words := levelWords[rec.Level]
+	if words == "" {
+		words = "a bot"
+	}
+	system := fmt.Sprintf(writeupSystem, words, strings.Join(kinds, "\n"))
 
 	var b strings.Builder
-	fmt.Fprintf(&b, "Game: %s\nGoal given to the player: %s\nPlayer model: %s\nPlayed %.1f s of game time in %d steps of 200 ms; %d steps pressed nothing.\n", rec.Game, rec.Goal, rec.Model, rec.Seconds, rec.Steps, rec.Idle)
+	fmt.Fprintf(&b, "Game: %s\n", rec.Game)
+	if rec.Level == "vision" {
+		fmt.Fprintf(&b, "Goal given to the player: %s\nPlayer model: %s\nPlayed %.1f s of game time in %d steps of 200 ms; %d steps pressed nothing.\n", rec.Goal, rec.Model, rec.Seconds, rec.Steps, rec.Idle)
+	}
 	if rec.Stop != "" {
 		fmt.Fprintf(&b, "How it ended: %s\n", rec.Stop)
 	}
@@ -96,9 +124,31 @@ func (t *tester) writeUp(rec playRecord) {
 			fmt.Fprintf(&b, "  - %s: %s\n", n.Kind, clip(oneLine(n.Text, 200), 200))
 		}
 	}
-	b.WriteString("The player's thoughts:\n")
-	if len(rec.Thoughts) == 0 {
-		b.WriteString("  (none)\n")
+	if len(rec.Did) > 0 {
+		b.WriteString("What the tester did, in order:\n")
+		for i, d := range rec.Did {
+			if i == 150 {
+				fmt.Fprintf(&b, "  … %d more\n", len(rec.Did)-150)
+				break
+			}
+			b.WriteString("  " + clip(oneLine(d, 300), 300) + "\n")
+		}
+	}
+	if len(rec.Metrics) > 0 {
+		mb, _ := json.Marshal(rec.Metrics)
+		fmt.Fprintf(&b, "Numbers: %s\n", clip(string(mb), 600))
+	}
+	if errs, _ := t.m.db.Logs(t.id, t.logStart, "error", 20); len(errs) > 0 {
+		b.WriteString("Error lines from the game's log during this playtest (first 20 at most):\n")
+		for _, l := range errs {
+			b.WriteString("  " + clip(oneLine(l.Text, 200), 200) + "\n")
+		}
+	}
+	if rec.Level == "vision" {
+		b.WriteString("The player's thoughts:\n")
+		if len(rec.Thoughts) == 0 {
+			b.WriteString("  (none)\n")
+		}
 	}
 	for i, th := range rec.Thoughts {
 		if i == 120 {
@@ -114,11 +164,18 @@ func (t *tester) writeUp(rec playRecord) {
 
 	ctx, cancel := context.WithTimeout(t.ctx, 10*time.Minute)
 	defer cancel()
-	t.did("📝 Asking %s to write up what %s went through…", cfg.VisionReportModel, rec.Model)
-	text, err := t.m.chat(ctx, cfg.VisionReportModel, system, content)
+	who := rec.Model
+	if who == "" {
+		who = map[string]string{"basic": "the button masher", "todo": "the to-do list bot", "advanced": "the advanced checks bot"}[rec.Level]
+		if who == "" {
+			who = "the bot"
+		}
+	}
+	t.did("📝 Asking %s to write up what %s went through…", cfg.ReportModel, who)
+	text, err := t.m.chat(ctx, cfg.ReportModel, system, content)
 	if err != nil && len(rec.Frames) > 0 {
 		// A text-only model refuses pictures: try once more without them.
-		text, err = t.m.chat(ctx, cfg.VisionReportModel, system, content[:1])
+		text, err = t.m.chat(ctx, cfg.ReportModel, system, content[:1])
 	}
 	if err != nil {
 		t.did("✗ no write-up: %s", clip(err.Error(), 200))
@@ -145,7 +202,15 @@ func (t *tester) writeUp(rec playRecord) {
 			t.did("✓ worked: %s", clip(oneLine(w, 200), 200))
 		}
 	}
-	by := clip("write-up by "+cfg.VisionReportModel, 60)
+	for i, f := range rep.TestFix {
+		if i == 8 {
+			break
+		}
+		if f = strings.TrimSpace(f); f != "" {
+			t.did("🔧 test: %s", clip(oneLine(f, 300), 300))
+		}
+	}
+	by := clip("write-up by "+cfg.ReportModel, 60)
 	filed := 0
 	for i, n := range rep.Notes {
 		if i == 8 {
@@ -178,23 +243,27 @@ func (m *Manager) chat(ctx context.Context, model, system string, content []any)
 		"temperature": 0.3,
 		"stream":      false,
 	})
-	req, err := http.NewRequestWithContext(ctx, "POST", strings.TrimRight(m.cfg.VisionURL, "/")+"/chat/completions", bytes.NewReader(body))
+	base, key := m.cfg.chatURL()
+	if base == "" {
+		return "", fmt.Errorf("no model server: set BMO_MODEL_URL (Argos's /v1)")
+	}
+	req, err := http.NewRequestWithContext(ctx, "POST", strings.TrimRight(base, "/")+"/chat/completions", bytes.NewReader(body))
 	if err != nil {
 		return "", err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Argos-Priority", "low")
-	if m.cfg.VisionKey != "" {
-		req.Header.Set("Authorization", "Bearer "+m.cfg.VisionKey)
+	if key != "" {
+		req.Header.Set("Authorization", "Bearer "+key)
 	}
 	resp, err := (&http.Client{Timeout: 10 * time.Minute}).Do(req)
 	if err != nil {
-		return "", fmt.Errorf("the model server didn't answer: %v", scrubKey(err.Error(), m.cfg.VisionKey))
+		return "", fmt.Errorf("the model server didn't answer: %v", scrubKey(err.Error(), key))
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode != 200 {
-		return "", fmt.Errorf("the model server said %d: %s", resp.StatusCode, clip(scrubKey(string(raw), m.cfg.VisionKey), 300))
+		return "", fmt.Errorf("the model server said %d: %s", resp.StatusCode, clip(scrubKey(string(raw), key), 300))
 	}
 	var out struct {
 		Choices []struct {
@@ -207,4 +276,61 @@ func (m *Manager) chat(ctx context.Context, model, system string, content []any)
 		return "", fmt.Errorf("the model server gave back something that isn't a chat reply")
 	}
 	return out.Choices[0].Message.Content, nil
+}
+
+// writeUpPlain writes up a level 1 to 3 playtest: what the bot did and the
+// screenshots taken since shot0.
+func (t *tester) writeUpPlain(shot0 int) {
+	if base, _ := t.m.cfg.chatURL(); t.m.cfg.ReportModel == "" || base == "" || t.req.NoReport {
+		return
+	}
+	r, _ := t.m.db.GetRun(t.id)
+	t.m.mu.Lock()
+	rec := playRecord{Level: t.req.Level, Game: r.Label, Did: append([]string(nil), t.p.Did...), Metrics: t.p.Metrics}
+	t.m.mu.Unlock()
+	if n := r.Shots - shot0; n > 0 {
+		picks := []int{shot0 + 1, shot0 + (n+1)/2, r.Shots}
+		seen := map[int]bool{}
+		for _, k := range picks {
+			if seen[k] {
+				continue
+			}
+			seen[k] = true
+			if f, err := shotJPEG(t.m.ShotPath(t.id, k), 640); err == nil {
+				rec.Frames = append(rec.Frames, f)
+			}
+		}
+	}
+	t.writeUp(rec)
+}
+
+// shotJPEG reads a PNG screenshot and gives it back as a smaller JPEG in
+// base64, for a model.
+func shotJPEG(path string, width int) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	src, err := png.Decode(f)
+	if err != nil {
+		return "", err
+	}
+	b := src.Bounds()
+	w, h := b.Dx(), b.Dy()
+	if w > width {
+		h = h * width / w
+		w = width
+	}
+	dst := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			dst.Set(x, y, src.At(b.Min.X+x*b.Dx()/w, b.Min.Y+y*b.Dy()/h))
+		}
+	}
+	var out bytes.Buffer
+	if err := jpeg.Encode(&out, dst, &jpeg.Options{Quality: 75}); err != nil {
+		return "", err
+	}
+	return base64.StdEncoding.EncodeToString(out.Bytes()), nil
 }

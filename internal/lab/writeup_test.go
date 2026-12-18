@@ -43,7 +43,7 @@ func TestLab_VisionWriteUpFilesUnverifiedNotes(t *testing.T) {
 		_, _ = w.Write(b)
 	}))
 	defer srv.Close()
-	m, _, _ := setup(t, Config{VisionURL: srv.URL + "/v1", VisionKey: "model-key", VisionReportModel: "gemma-report"})
+	m, _, _ := setup(t, Config{VisionURL: srv.URL + "/v1", VisionKey: "model-key", ReportModel: "gemma-report"})
 	id := startRun(t, m)
 	p := waitPlaytest(t, m, id, PlaytestRequest{Level: "vision", Seconds: 1, Goal: "jump the gap"})
 	if p.State != "done" {

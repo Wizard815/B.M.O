@@ -95,6 +95,11 @@ textarea{font:13px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--
 .bar{display:inline-block;width:80px;height:8px;border-radius:4px;background:var(--line,#ddd);vertical-align:middle;overflow:hidden}
 .bar>span{display:block;height:100%;background:var(--accent,#2e8b74)}
 table.chal{margin-bottom:4px}
+form.schform{grid-template-columns:repeat(auto-fit,minmax(190px,1fr));align-items:end}
+form.schform .wide{grid-column:1/-1}
+form.schform fieldset .check{display:inline-flex;margin-right:18px}
+details.past{border-top:1px solid var(--line,#ddd);padding:6px 0}
+details.past>summary{cursor:pointer}
 </style>
 </head>
 <body>
@@ -159,11 +164,11 @@ async function route() {
   const me = await fetch("/api/me", {credentials:"same-origin"}).then(r => r.json()).catch(() => null);
   if (!me) { app.innerHTML = `<div class="card err">B.M.O isn't answering. Check that its container is running.</div>`; return; }
   if (me.access !== "full") { showLogin(); return; }
-  $("#nav").innerHTML = `<a class="btn" href="#/">All runs</a>` + (me.open ? "" : `<button id="out">Sign out</button>`);
+  $("#nav").innerHTML = `<a class="btn" href="#/">All runs</a> <a class="btn" href="#/schedules">Schedules</a>` + (me.open ? "" : `<button id="out">Sign out</button>`);
   if ($("#out")) $("#out").onclick = async () => { await fetch("/logout", {method:"POST"}); showLogin(); };
   info = await api("/api/info").catch(() => null);
   const m = location.hash.match(/^#\/runs\/([\w-]+)/);
-  if (m) runPage(m[1]); else listPage();
+  if (m) runPage(m[1]); else if (location.hash.startsWith("#/schedules")) schedulesPage(); else listPage();
 }
 window.addEventListener("hashchange", route);
 
@@ -252,6 +257,105 @@ async function listPage() {
   timer = setInterval(() => load().catch(() => {}), 3000);
 }
 
+/* ---------- schedules ---------- */
+async function schedulesPage() {
+  app.innerHTML = `
+  <section class="card"><h2>Schedules</h2>
+    <p class="muted" style="margin-top:0">B.M.O tests a game by itself on a timer or after each push, one run at a time, only when the server isn't busy. When a test breaks because of the lab (not the game), it tries again. A watch model can pick one follow-up test from a fixed list.</p>
+    <p id="schinfo" class="kv"></p>
+    <div style="overflow-x:auto"><table><thead><tr><th>Game</th><th>When</th><th>Tests</th><th>Next</th><th>Last</th><th></th></tr></thead><tbody id="schrows"><tr><td colspan="6" class="muted">Loading…</td></tr></tbody></table></div>
+    <p id="schst" class="status" role="status" aria-live="polite"></p>
+  </section>
+  <section class="card"><h2>Add a schedule</h2>
+    <form id="schf" class="grid schform">
+      <div><label for="sname">Name</label><input id="sname" placeholder="my game nightly"></div>
+      <div class="wide"><label for="srepo">Git repo (or leave empty and give a build link)</label><input id="srepo" placeholder="https://github.com/you/game"></div>
+      <div><label for="sref">Branch</label><input id="sref" placeholder="main"></div>
+      <div><label for="spath">Folder with project.godot</label><input id="spath" placeholder="(top of repo)"></div>
+      <div class="wide"><label for="sbuild">…or a link to an exported Linux build</label><input id="sbuild" placeholder="https://forgejo.example/you/game/releases/download/latest/game-linux.zip"></div>
+      <div><label for="swhen">When</label><select id="swhen"><option value="daily">Every day at</option><option value="every">Every few hours</option><option value="push">After each push</option></select></div>
+      <div><label for="sat" id="satl">Time (this server's clock)</label><input id="sat" value="03:00"></div>
+      <div><label for="sfrom">Only start between (optional)</label><input id="sfrom" placeholder="22:00"></div>
+      <div><label for="sto">and</label><input id="sto" placeholder="06:00"></div>
+      <div><label for="sprof">Hardware</label><select id="sprof">${(info ? info.profiles : []).map(p => `<option value="${esc(p.name)}">${esc(p.name)}</option>`).join("")}</select></div>
+      <div><label for="sretry">Tries when the lab breaks</label><input id="sretry" type="number" min="0" max="3" value="1"></div>
+      <fieldset class="wide" style="border:0;padding:0;margin:0"><legend>Tests, in order</legend>
+        <label class="check"><input type="checkbox" id="tbasic" checked> 1 · Button masher</label>
+        <label class="check"><input type="checkbox" id="ttodo"> 2 · To-do list</label>
+        <label class="check"><input type="checkbox" id="tadv"> 3 · Advanced checks</label>
+        <label class="check"><input type="checkbox" id="tvis"> 5 · A model plays by sight</label>
+      </fieldset>
+      <div class="wide" id="stodow" hidden><label for="stodo">To-do steps, one a line</label><textarea id="stodo" spellcheck="false" placeholder="click Start&#10;hold Right 2&#10;check Player:health == 100"></textarea></div>
+      <div class="wide" id="sgoalw" hidden><label for="sgoal">What should the model try?</label><input id="sgoal" placeholder="get to the door on the right"></div>
+      <label class="check wide"><input type="checkbox" id="swatch"> Let the watch model pick a follow-up test${info && info.watch_model ? "" : " (needs BMO_WATCH_MODEL or BMO_REPORT_MODEL)"}</label>
+      <div><button class="primary" type="submit">Save schedule</button></div>
+    </form>
+    <p id="schfst" class="status" role="status"></p>
+  </section>
+  <section class="card"><h2>Scheduled runs</h2>
+    <p class="muted" style="margin-top:0">Newest first. Open one for its tests, to-do checklist, videos and what the watcher did.</p>
+    <div id="fires"><p class="muted">Loading…</p></div>
+  </section>`;
+  const whenLabel = () => {
+    const w = $("#swhen").value;
+    $("#satl").textContent = w === "daily" ? "Time (this server's clock)" : w === "every" ? "Every (hours)" : "Checks the branch every 10 minutes";
+    $("#sat").disabled = w === "push";
+    if (w === "every" && !/^\d+$/.test($("#sat").value)) $("#sat").value = "6";
+    if (w === "daily" && !/:/.test($("#sat").value)) $("#sat").value = "03:00";
+  };
+  $("#swhen").onchange = whenLabel;
+  $("#ttodo").onchange = () => $("#stodow").hidden = !$("#ttodo").checked;
+  $("#tvis").onchange = () => $("#sgoalw").hidden = !$("#tvis").checked;
+  $("#schf").onsubmit = async e => {
+    e.preventDefault();
+    const st = $("#schfst"); st.className = "status"; st.textContent = "Saving…";
+    const tests = [];
+    if ($("#tbasic").checked) tests.push({level:"basic"});
+    if ($("#ttodo").checked) tests.push({level:"todo", todo:$("#stodo").value});
+    if ($("#tadv").checked) tests.push({level:"advanced"});
+    if ($("#tvis").checked) tests.push({level:"vision", goal:$("#sgoal").value.trim()});
+    const w = $("#swhen").value, build = $("#sbuild").value.trim();
+    const body = {name:$("#sname").value.trim(), enabled:true, repo:build ? "" : $("#srepo").value.trim(), ref:$("#sref").value.trim(), path:$("#spath").value.trim(),
+      build, profile:$("#sprof").value, retries:Number($("#sretry").value), tests, watch:$("#swatch").checked,
+      from:$("#sfrom").value.trim(), to:$("#sto").value.trim(),
+      daily: w === "daily" ? $("#sat").value.trim() : "", every: w === "every" ? (Number($("#sat").value) || 6) + "h" : "", on_push: w === "push"};
+    if (body.retries === 0) body.retries = -1;
+    try { await api("/api/schedules", {method:"POST", body:JSON.stringify(body)}); st.textContent = "Saved."; load(); }
+    catch (err) { st.textContent = err.message; st.className = "status err"; }
+  };
+  const when = s => s.daily ? `every day at ${esc(s.daily)}` : s.every ? `every ${esc(s.every)}` : "after each push";
+  const level = {basic:"masher", todo:"to-do", advanced:"advanced", vision:"vision"};
+  const load = async () => {
+    const d = await api("/api/schedules");
+    $("#schinfo").innerHTML = `<span>Right now: <b>${d.busy ? esc(d.busy) : "free to run"}</b></span><span>Write-ups: <b>${esc(d.report_model || "off")}</b></span><span>To-do helper: <b>${esc(d.helper_model || "off")}</b></span><span>Watcher: <b>${esc(d.watch_model || "code rules only")}</b></span>`;
+    $("#schrows").innerHTML = d.schedules.length ? d.schedules.map(s => `<tr>
+      <td><b>${esc(s.name)}</b><div class="muted" style="font-size:12px">${esc(s.repo || s.build)}${s.ref ? " @ " + esc(s.ref) : ""}</div></td>
+      <td>${when(s)}${s.from ? `<div class="muted" style="font-size:12px">only ${esc(s.from)}–${esc(s.to)}</div>` : ""}</td>
+      <td>${s.tests.map(t => esc(level[t.level] || t.level)).join(", ")}${s.watch ? " + watcher" : ""}</td>
+      <td>${s.enabled ? esc(new Date(s.next_at).toLocaleString()) : "<span class=muted>paused</span>"}${s.waiting ? `<div class="muted" style="font-size:12px">${esc(s.waiting)}</div>` : ""}</td>
+      <td>${esc(ago(s.last_at)) || "never"}</td>
+      <td style="white-space:nowrap"><button data-run="${esc(s.id)}">Run now</button> <button data-pause="${esc(s.id)}">${s.enabled ? "Pause" : "Resume"}</button> <button data-del="${esc(s.id)}" aria-label="Delete schedule ${esc(s.name)}">Delete</button></td></tr>`).join("")
+      : `<tr><td colspan="6" class="muted">No schedules yet. Add one below.</td></tr>`;
+    const st = $("#schst");
+    document.querySelectorAll("[data-run]").forEach(b => b.onclick = async () => { try { await api(`/api/schedules/${b.dataset.run}/run`, {method:"POST"}); st.textContent = "It starts as soon as the server isn't busy."; load(); } catch (err) { st.textContent = err.message; } });
+    document.querySelectorAll("[data-del]").forEach(b => b.onclick = async () => { try { await api(`/api/schedules/${b.dataset.del}`, {method:"DELETE"}); st.textContent = "Deleted. Its past runs stay below."; load(); } catch (err) { st.textContent = err.message; } });
+    document.querySelectorAll("[data-pause]").forEach(b => b.onclick = async () => { const s = d.schedules.find(x => x.id === b.dataset.pause); try { await api("/api/schedules", {method:"POST", body:JSON.stringify({...s, enabled:!s.enabled})}); load(); } catch (err) { st.textContent = err.message; } });
+    const open = new Set([...document.querySelectorAll("#fires details[open]")].map(x => x.dataset.id));
+    $("#fires").innerHTML = d.fires.length ? d.fires.map(f => `<details class="past" data-id="${esc(f.id)}"${open.has(f.id) ? " open" : ""}><summary><b>${esc(f.name)}</b> · ${esc(ago(f.started))} · ${esc(f.why)} · ${badge(f.result)} · ${f.notes} new ${f.notes === 1 ? "note" : "notes"}${f.runs.length > 1 ? ` · ${f.runs.length} tries` : ""}${f.watch ? ` · watcher: ${esc(f.watch.pick)}` : ""}</summary>
+      <table><thead><tr><th>Test</th><th>Result</th><th>New notes</th><th>Checklist</th><th>Video</th><th>Run</th></tr></thead><tbody>${f.tests.map(t => {
+        const ok = (t.steps || []).filter(x => x.startsWith("✓")).length;
+        return `<tr><td>${esc(level[t.level] || t.level)}</td><td>${badge(t.state)}${t.error ? `<div class="muted" style="font-size:12px">${esc(t.error)}</div>` : ""}</td><td class="num">${t.found}</td>
+        <td>${t.steps && t.steps.length ? `${ok} of ${t.steps.length} passed<ul class="did" style="font-size:12px">${t.steps.map(x => `<li>${esc(x)}</li>`).join("")}</ul>` : "–"}</td>
+        <td>${t.video ? `<video controls preload="none" src="${esc(t.video)}" style="width:280px" aria-label="Video of the ${esc(t.level)} test"></video>` : "–"}</td>
+        <td><a href="#/runs/${esc(t.run)}">open</a></td></tr>`; }).join("")}</tbody></table>
+      ${f.watch ? `<p><b>Watcher (${esc(f.watch.model)}):</b> ${esc(f.watch.pick)}: ${esc(f.watch.why)}</p>` : ""}
+      <ul class="did">${(f.log || []).map(x => `<li>${esc(x)}</li>`).join("")}</ul></details>`).join("")
+      : `<p class="muted">No scheduled runs yet.</p>`;
+  };
+  await load().catch(err => $("#schrows").innerHTML = `<tr><td colspan="6" class="err">${esc(err.message)}</td></tr>`);
+  timer = setInterval(() => load().catch(() => {}), 5000);
+}
+
 /* ---------- one run ---------- */
 async function runPage(id) {
   let usageAfter = 0, usage = [], logAfter = 0, sampleAfter = 0, samples = [], lastSteps = -1, liveShown = false, follow = true;
@@ -280,6 +384,7 @@ async function runPage(id) {
     <div id="ptform"></div>
     <p id="ptst" class="status" role="status" aria-live="polite"></p>
     <ul class="did" id="ptdid"></ul>
+    <div id="pthist"></div>
   </section>
   <section class="card" id="fb"><h2>Feedback <span id="fbcount" class="muted" style="font-weight:400"></span></h2>
     <form id="nf" class="grid noteform">
@@ -318,7 +423,7 @@ async function runPage(id) {
 
   /* playtest + feedback */
   let level = "basic", kinds = [], notesSig = "", ptRunning = false;
-  let scanned = null;
+  let scanned = null, histSig = "";
   const keys = ["Left","Right","Up","Down","Space","Enter","Escape","W","A","S","D","E","Q","Shift"];
   const qt = s => /[\s"]/.test(s) ? JSON.stringify(s) : s;
   const values = sc => [...(sc.health || []), ...(sc.resources || [])].map(h => `${h.name}:${h.prop}`);
@@ -368,6 +473,12 @@ async function runPage(id) {
           <div><button type="button" id="badd">Add step</button></div>
         </div>
         <p id="bst" class="status" role="status" aria-live="polite"></p></details>
+      <details class="builder"><summary>Ask the helper to write steps</summary>
+        <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(200px,1fr));align-items:end;margin-top:8px">
+          <div style="grid-column:span 2"><label for="hgoal">What should the test check?</label><input id="hgoal" placeholder="buy the boots and check the coins go down"></div>
+          <div><button type="button" id="hask" title="A chat model looks at the game and the last to-do run and writes steps; B.M.O keeps only lines it can run">Write steps</button></div>
+        </div>
+        <p id="hst" class="status" role="status" aria-live="polite"></p></details>
       <label for="pttodo">Steps, one a line</label>
       <textarea id="pttodo" spellcheck="false" placeholder="click Start&#10;hold Right 2&#10;press Space&#10;see Level 1&#10;check Player:health == 100&#10;mash 10&#10;shot"></textarea>
       <p class="muted" style="font-size:13px">Steps: click &lt;button&gt;, press &lt;key or action&gt;, hold &lt;key&gt; &lt;seconds&gt;, wait &lt;seconds&gt;, type &lt;text&gt;, click at &lt;x&gt; &lt;y&gt;, see &lt;text&gt;, check &lt;node&gt;:&lt;property&gt; == &lt;value&gt;, mash &lt;seconds&gt;, shot. List dashes and [ ] boxes are fine.</p>
@@ -385,6 +496,19 @@ async function runPage(id) {
         $("#bwhatlist").innerHTML = list.map(x => `<option value="${esc(x)}">`).join("");
       };
       $("#bverb").onchange = fillWhat; fillWhat();
+      $("#hask").onclick = async () => {
+        const st = $("#hst"); st.className = "status"; st.textContent = "The helper is looking at the game…"; $("#hask").disabled = true;
+        try {
+          const h = await api(`/api/runs/${id}/todo-help`, {method:"POST", body:JSON.stringify({goal:$("#hgoal").value.trim(), todo:$("#pttodo").value})});
+          if (h.todo) $("#pttodo").value = h.todo + "\n";
+          const parts = [`${h.model}: ${h.why || "here are the steps."}`];
+          if (!h.todo) parts.push("It wrote no step B.M.O can run.");
+          if (h.dropped.length) parts.push(`Left out ${h.dropped.length} ${h.dropped.length === 1 ? "line" : "lines"} B.M.O can't run: ` + h.dropped.map(d => `"${d.line}" (${d.why})`).join("; "));
+          if (h.warnings.length) parts.push("Check: " + h.warnings.join("; "));
+          st.textContent = parts.join(" ");
+        } catch (err) { st.textContent = err.message; st.className = "status err"; }
+        $("#hask").disabled = false;
+      };
       $("#bscan").onclick = async () => {
         const st = $("#bst"); st.className = "status"; st.textContent = "Looking at the game…"; $("#bscan").disabled = true;
         try {
@@ -467,6 +591,19 @@ async function runPage(id) {
       const mt = p.metrics;
       $("#ptdid").innerHTML = (mt && mt.model ? `<li><b>${esc(mt.model)}:</b> ${mt.steps} steps (${mt.game_seconds} s of game time), ${mt.model_median_s ?? "?"} s a step (median), ${mt.thoughts} thoughts, ${mt.unreadable} unreadable, ${mt.deaths} deaths</li>` : "") + (mt && !mt.model ? `<li><b>${mt.rounds} rounds of ${mt.seconds_each} s:</b> died in ${mt.died_in}${mt.died_in ? ` (fastest 10%: ${mt.died_p10_s} s, median ${mt.died_median_s} s, slowest 10%: ${mt.died_p90_s} s)` : ""}${mt.min_fps_median ? `, lowest FPS median ${mt.min_fps_median}` : ""}</li>` : "") + (p.did || []).map(x => `<li>${esc(x)}</li>`).join("");
       if ($("#ptgo")) $("#ptgo").disabled = ptRunning;
+    }
+    const hist = (d.playtests || []).slice().reverse();
+    const hsig = hist.map(h => h.ended + h.video).join();
+    if (hsig !== histSig) {
+      histSig = hsig;
+      $("#pthist").innerHTML = hist.length ? `<h3>Past playtests on this run</h3>` + hist.map(h => {
+        const lvl = {basic:"Button masher", todo:"To-do list", advanced:"Advanced checks", vision:"Vision"}[h.level] || h.level;
+        const steps = (h.did || []).filter(x => /^[✓✗] step/.test(x));
+        return `<details class="past"><summary><b>${esc(lvl)}</b> · ${esc(ago(h.started))} · ${badge(h.state)} · ${h.found} new ${h.found === 1 ? "note" : "notes"}${steps.length ? ` · ${steps.filter(x => x.startsWith("✓")).length} of ${steps.length} steps passed` : ""}${h.video ? " · video" : ""}</summary>
+          ${h.video ? `<video controls preload="none" src="${esc(h.video)}" style="max-width:100%;width:640px;display:block;margin:8px 0" aria-label="Video of the ${esc(lvl)} playtest"></video>` : `<p class="muted" style="font-size:13px">No video (recording is off, or the runner has no ffmpeg).</p>`}
+          ${h.error ? `<p class="err">Stopped: ${esc(h.error)}</p>` : ""}
+          <ul class="did">${(h.did || []).map(x => `<li>${esc(x)}</li>`).join("")}</ul></details>`;
+      }).join("") : "";
     }
     const sig = d.notes.map(n => n.n + (n.verified ? "v" : "")).join(",") + JSON.stringify(d.compare || "") + JSON.stringify(d.challenges || "");
     if (sig === notesSig) return;

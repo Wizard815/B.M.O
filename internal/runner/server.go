@@ -29,6 +29,7 @@ type Server struct {
 	ProjectDir string
 	Engine     string // for build runs: the engine that made the build
 	Watcher    *Watcher
+	Video      *Recorder // nil = no recordings
 
 	mu      sync.Mutex
 	state   string // preparing, importing, starting, ready, failed
@@ -106,6 +107,9 @@ func (s *Server) Handler() http.Handler {
 		samples, next := s.Watcher.Samples.After(after, 2000)
 		writeJSON(w, map[string]any{"samples": samples, "next": next})
 	})
+	if s.Video != nil {
+		s.Video.routes(mux)
+	}
 	return mux
 }
 

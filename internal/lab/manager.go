@@ -93,9 +93,32 @@ type Config struct {
 	VisionWidth      int      // frame width sent to the model (default 640)
 	VisionHistory    int      // frames of history sent each step on an argos server (default 8)
 	VisionMaxMinutes int      // wall-clock limit for one vision playtest (default 30)
-	// VisionReportModel writes up a vision playtest afterwards: a chat model
-	// on VisionURL (e.g. Gemma on Argos). "" = no write-up.
-	VisionReportModel string
+
+	// Chat models, on ModelURL (Argos's /v1; defaults to VisionURL and its
+	// key). They only write text B.M.O reads as data: notes of a listed
+	// kind, to-do lines that must parse, a pick from a fixed list.
+	ModelURL string
+	ModelKey string
+	// ReportModel writes up every playtest (levels 1, 2, 3 and 5)
+	// afterwards; "" = no write-ups.
+	ReportModel string
+	// HelperModel suggests to-do lists from what B.M.O sees (default ReportModel).
+	HelperModel string
+	// WatchModel picks the next test after a scheduled run, from a fixed
+	// list (default ReportModel; "" = code rules only).
+	WatchModel string
+
+	// Video: the runner records each playtest (ffmpeg) at RecordFPS.
+	Record    bool
+	RecordFPS int // default 8
+}
+
+// chatURL is where chat models are asked, and its key.
+func (c Config) chatURL() (string, string) {
+	if c.ModelURL != "" {
+		return c.ModelURL, c.ModelKey
+	}
+	return c.VisionURL, c.VisionKey
 }
 
 // UseWorkshop says whether runs go to Workshop.
@@ -208,6 +231,9 @@ type Manager struct {
 	host   Host
 	client *http.Client
 
+	schedMu   sync.Mutex    // schedules and fires in the store
+	schedPoke chan struct{} // wakes the scheduler
+
 	mu     sync.Mutex
 	active map[string]*live
 	tests  map[string]*PlaytestStatus // latest playtest per run
@@ -246,7 +272,7 @@ func NewManager(cfg Config, db *store.Store, dk Docker) *Manager {
 	} else {
 		host = newDockerHost(cfg, dk)
 	}
-	m := &Manager{cfg: cfg, db: db, host: host, active: map[string]*live{}, client: &http.Client{Timeout: 150 * time.Second}, load: hostLoad}
+	m := &Manager{cfg: cfg, db: db, host: host, active: map[string]*live{}, client: &http.Client{Timeout: 150 * time.Second}, load: hostLoad, schedPoke: make(chan struct{}, 1)}
 	m.tools = defaultTools()
 	var saved []mcp.Tool
 	if ok, _ := db.GetKV("runtime_tools", &saved); ok && len(saved) > 0 {
@@ -619,14 +645,21 @@ func (m *Manager) RuntimeTools() []mcp.Tool {
 	return m.tools
 }
 
-func (m *Manager) clone(ctx context.Context, repo, ref, dst string) error {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
-	defer cancel()
+// gitBase is the git options for a repo: no stored credentials, and the
+// git token in a one-off header only for listed hosts.
+func (m *Manager) gitBase(repo string) []string {
 	base := []string{"-c", "credential.helper=", "-c", "core.askPass=true"}
 	if u, err := url.Parse(repo); err == nil && m.cfg.GitToken != "" && (contains(m.cfg.GitHosts, u.Hostname()) || contains(m.cfg.GitHosts, u.Host)) {
 		basic := base64.StdEncoding.EncodeToString([]byte("bmo:" + m.cfg.GitToken))
 		base = append(base, "-c", "http.extraHeader=Authorization: Basic "+basic)
 	}
+	return base
+}
+
+func (m *Manager) clone(ctx context.Context, repo, ref, dst string) error {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	defer cancel()
+	base := m.gitBase(repo)
 	args := append(append([]string{}, base...), "clone", "--depth", "1", "--recurse-submodules", "--shallow-submodules")
 	if ref != "" {
 		args = append(args, "--branch", ref)

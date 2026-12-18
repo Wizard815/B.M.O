@@ -204,6 +204,21 @@ func LabTools() []mcp.Tool {
 			InputSchema: obj(map[string]any{"run_id": runIDProp}),
 		},
 		{
+			Name:        "bmo_schedules",
+			Description: "The lab's schedules (games tested on a timer or after each push) and their latest scheduled runs: results, to-do checklists, new notes, videos and what the watcher did (reruns, follow-ups). Schedules are made on the dashboard or with POST /api/schedules.",
+			InputSchema: obj(map[string]any{}),
+		},
+		{
+			Name: "bmo_todo_help",
+			Description: "Ask B.M.O's helper model (BMO_HELPER_MODEL on Argos) for a to-do list for a running Godot game. It looks at the scan, a screenshot and the last to-do run, and gives back only lines B.M.O can parse (dropped lines and warnings are listed). " +
+				"Run the list with bmo_playtest level todo, or save it with bmo_todo_to_test.",
+			InputSchema: obj(map[string]any{
+				"run_id": runIDProp,
+				"goal":   str("What to test, in plain words, e.g. \"buy the boots and check the coins go down\"."),
+				"todo":   str("A to-do list to fix or extend (optional)."),
+			}),
+		},
+		{
 			Name: "bmo_todo_to_test",
 			Description: "Turn a to-do list (the same steps as a todo playtest) into a game test file for bmo/tests/. Commit it to the game and every playtest runs it. " +
 				"Steps: " + todoHelp + ".",

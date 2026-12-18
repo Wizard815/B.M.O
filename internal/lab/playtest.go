@@ -66,6 +66,10 @@ type PlaytestRequest struct {
 	Game  string `json:"game"`  // the game's name for the prompt (default: the project's name)
 	// NoReport skips the write-up by BMO_VISION_REPORT_MODEL after a vision playtest.
 	NoReport bool `json:"no_report"`
+
+	// helperGoal: a scheduled follow-up whose to-do list the helper writes
+	// first (never from a request).
+	helperGoal string
 }
 
 // PlaytestStatus is a playtest in progress or finished.
@@ -78,6 +82,7 @@ type PlaytestStatus struct {
 	Did     []string  `json:"did"`   // what the bot did, in plain words
 	Found   int       `json:"found"` // notes it filed that weren't there already
 	Error   string    `json:"error,omitempty"`
+	Video   string    `json:"video,omitempty"` // the recording's API path, when there is one
 	// Numbers across rounds of mashing (playtest-lab style): rounds,
 	// died_in, died_p10_s, died_median_s, died_p90_s, min_fps_median.
 	Metrics map[string]any `json:"metrics,omitempty"`
@@ -223,15 +228,31 @@ func (m *Manager) StartPlaytest(id string, req PlaytestRequest, by string) (<-ch
 		ctx, cancel := context.WithTimeout(context.Background(), limit)
 		defer cancel()
 		t := &tester{m: m, id: id, req: req, p: p, by: "bmo-bot " + req.Level, ctx: ctx, build: isBuild(r)}
+		shot0 := r.Shots
+		if cur, err := m.db.GetRun(id); err == nil {
+			shot0 = cur.Shots
+		}
+		stopVideo := m.startVideo(ctx, id)
 		err := t.run(steps)
 		t.challenges()
+		if req.Level != "vision" && (err == nil || t.found() > 0) {
+			t.writeUpPlain(shot0)
+		}
+		if v := stopVideo(); v != "" {
+			m.mu.Lock()
+			p.Video = v
+			m.mu.Unlock()
+			t.did("🎬 Video of this playtest: %s", v)
+		}
 		m.mu.Lock()
 		p.Ended = time.Now()
 		p.State = "done"
 		if err != nil {
 			p.State, p.Error = "failed", err.Error()
 		}
+		done := p.copy()
 		m.mu.Unlock()
+		m.savePlaytest(id, done)
 		close(p.done)
 	}()
 	return p.done, nil
@@ -247,6 +268,7 @@ type tester struct {
 	ctx context.Context
 
 	logN      int64 // newest log line already looked at
+	logStart  int64 // newest log line when the playtest started
 	sampleN   int64 // newest probe row when the playtest started
 	relaunch  int
 	scan      scanResult
@@ -406,7 +428,7 @@ func (t *tester) bot(job string, cfg map[string]any, src string, timeout time.Du
 // gameGone says whether an error means the game closed or crashed.
 func gameGone(text string) bool {
 	t := strings.ToLower(text)
-	for _, w := range []string{"exited", "not running", "no session", "no runtime session", "no active session", "bridge", "crash", "connection refused"} {
+	for _, w := range []string{"exited", "not running", "no session", "no runtime session", "no active session", "no active runtime session", "bridge", "crash", "connection refused"} {
 		if strings.Contains(t, w) {
 			return true
 		}
@@ -590,6 +612,7 @@ var quitButton = regexp.MustCompile(`(?i)\b(quit|exit|close game|leave game)\b`)
 
 func (t *tester) run(steps []todoStep) error {
 	t.logN = t.m.db.LastLogN(t.id)
+	t.logStart = t.logN
 	t.sampleN = t.m.db.LastSampleN(t.id)
 	if _, err := t.m.WaitReady(t.ctx, t.id, 90*time.Second); err != nil {
 		return err

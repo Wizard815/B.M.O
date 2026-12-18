@@ -458,6 +458,21 @@ func (s *MCPServer) call(ctx context.Context, ss *session, name string, rawArgs 
 			return errResult("%v", err)
 		}
 		return textResult(res)
+	case "bmo_schedules":
+		return textResult(map[string]any{"schedules": s.M.Schedules(), "fires": s.M.Fires(20)})
+	case "bmo_todo_help":
+		id, err := s.runFor(ss, args)
+		if err != nil {
+			return errResult("%v", err)
+		}
+		var goal, todo string
+		_ = json.Unmarshal(args["goal"], &goal)
+		_ = json.Unmarshal(args["todo"], &todo)
+		res, err := s.M.TodoHelp(ctx, id, goal, todo)
+		if err != nil {
+			return errResult("%v", err)
+		}
+		return textResult(res)
 	case "bmo_todo_to_test":
 		var todo, name string
 		_ = json.Unmarshal(args["todo"], &todo)

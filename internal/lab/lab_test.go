@@ -47,6 +47,15 @@ func fakeRunner(t *testing.T) *httptest.Server {
 		}
 		_ = json.NewEncoder(w).Encode(res)
 	})
+	mux.HandleFunc("POST /video/start", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"recording":true}`))
+	})
+	mux.HandleFunc("POST /video/stop", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"file":"1.mp4"}`))
+	})
+	mux.HandleFunc("GET /video/1.mp4", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("fake mp4 bytes"))
+	})
 	mux.HandleFunc("GET /logs", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("after") == "0" {
 			_, _ = w.Write([]byte(`{"lines":[{"at":1,"src":"godot","text":"SCRIPT ERROR: oops"},{"at":1,"src":"godot","text":"MCP_ACTION_BOUNDARY 0"}],"next":2}`))

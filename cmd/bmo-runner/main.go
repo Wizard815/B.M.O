@@ -51,6 +51,13 @@ func main() {
 
 	w := runner.NewWatcher(map[string]string{"godot": godotLog, "import": importLog, "mcp": mcpLog, "game": gameLog}, perfFile)
 	srv := &runner.Server{Watcher: w}
+	if _, err := exec.LookPath("ffmpeg"); err == nil {
+		size := screen
+		if i := strings.LastIndex(size, "x"); strings.Count(size, "x") == 2 {
+			size = size[:i]
+		}
+		srv.Video = &runner.Recorder{Display: display, Size: size, Dir: env("BMO_VIDEO_DIR", "/tmp/bmo-video")}
+	}
 	srv.SetState("preparing", "")
 	stop := make(chan struct{})
 	go w.Run(stop, 500*time.Millisecond)

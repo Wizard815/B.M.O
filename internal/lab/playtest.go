@@ -67,6 +67,10 @@ type PlaytestRequest struct {
 	// NoReport skips the write-up by BMO_VISION_REPORT_MODEL after a vision playtest.
 	NoReport bool `json:"no_report"`
 
+	// HelperGoal (test plans only): when the to-do list is empty, the
+	// helper model writes one for this goal on each plan run.
+	HelperGoal string `json:"helper_goal,omitempty"`
+
 	// helperGoal: a watcher follow-up whose to-do list the helper writes
 	// first (never from a request).
 	helperGoal string

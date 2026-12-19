@@ -224,6 +224,9 @@ func TestLab_PlanRunsTestsAndTheWatcherQueuesOneFollowUp(t *testing.T) {
 	if steps := strings.Join(first.Tests[1].Steps, "|"); !strings.Contains(steps, "click Start") {
 		t.Fatalf("to-do checklist missing: %+v", first.Tests[1])
 	}
+	if fb := first.Tests[1].Feedback; len(fb) == 0 || !strings.Contains(fb[0].Text+fb[len(fb)-1].Text, "Nope") || fb[0].Repro != "" {
+		t.Fatalf("the plan run should carry the to-do test's notes: %+v", first.Tests[1])
+	}
 	follow := waitPlanRun(t, m, first.FollowUp)
 	if follow.Why != "follow-up: rerun" || follow.Watch != nil || follow.By != "watcher" || len(follow.Tests) != 2 {
 		t.Fatalf("follow-up (one at most, no watch of its own): %+v", follow)
@@ -246,5 +249,59 @@ func TestLab_PlanRunsTestsAndTheWatcherQueuesOneFollowUp(t *testing.T) {
 	got := waitPlanRun(t, m, f.ID)
 	if got.Watch == nil || got.Watch.Pick != "done" || !strings.Contains(got.Watch.Why, "isn't on the list") || got.FollowUp != "" {
 		t.Fatalf("off-list pick: %+v", got)
+	}
+}
+
+func TestLab_PlanIsAPresetAndRunPicksTheGame(t *testing.T) {
+	m, _, _ := setup(t, Config{RepoHosts: []string{"forge.example"}})
+	starters := m.Plans()
+	if len(starters) != len(StarterPlans()) {
+		t.Fatalf("a new lab starts with the starter presets: %+v", starters)
+	}
+	for _, p := range starters {
+		m.DeletePlan(p.ID)
+	}
+	if len(m.Plans()) != 0 {
+		t.Fatal("deleted starters must not come back")
+	}
+	if _, err := m.SavePlan(Plan{Name: "steps", Profile: "laptop",
+		Tests: []PlaytestRequest{{Level: "basic", Seconds: 5}, {Level: "todo"}}}); err != nil {
+		t.Fatalf("a preset may leave the to-do steps for Run: %v", err)
+	}
+	if _, err := m.RunPlan("steps", RunOptions{Repo: "https://forge.example/me/game.git"}); err == nil || !strings.Contains(err.Error(), "no steps") {
+		t.Fatalf("a to-do test with no steps and no helper goal needs steps on Run: %v", err)
+	}
+	if _, err := m.RunPlan("steps", RunOptions{Repo: "https://elsewhere.example/me/game.git", Todo: "click Start"}); err == nil {
+		t.Fatal("Run's repo must pass BMO_REPO_HOSTS too")
+	}
+	if _, err := m.RunPlan("steps", RunOptions{Repo: "https://forge.example/me/game.git", Todo: "rm -rf /"}); err == nil {
+		t.Fatal("Run's steps must parse like any to-do list")
+	}
+	f, err := m.RunPlan("steps", RunOptions{Repo: "https://forge.example/me/game.git", Ref: "dev", Path: "game", Todo: "click Start"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.Game != "https://forge.example/me/game.git @ dev / game" || f.tests[1].Todo != "click Start" {
+		t.Fatalf("run: %+v %+v", f, f.tests)
+	}
+	p, _ := m.plan("steps")
+	if p.Tests[1].Todo != "" {
+		t.Fatal("Run's steps must not change the saved preset")
+	}
+	req := p.start("x", RunOptions{Repo: f.Repo, Ref: "dev", Path: "game"})
+	if req.Repo != f.Repo || req.Ref != "dev" || req.Path != "game" || req.Profile != "laptop" {
+		t.Fatalf("start: %+v", req)
+	}
+	if req := p.start("x", RunOptions{Build: "https://forge.example/g.zip"}); req.Repo != "" || req.Build == "" {
+		t.Fatalf("a build replaces the repo: %+v", req)
+	}
+	if _, err := m.RunPlan("steps", RunOptions{Build: "https://forge.example/g.zip", Todo: "click Start"}); err == nil {
+		t.Fatal("a to-do test needs a Godot project, not a build")
+	}
+	if _, err := m.SavePlan(Plan{Name: "helper", Tests: []PlaytestRequest{{Level: "todo", HelperGoal: "open every menu"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.RunPlan("helper", RunOptions{}); err != nil {
+		t.Fatalf("a helper goal stands in for steps: %v", err)
 	}
 }

@@ -82,11 +82,49 @@ What goes wrong:
 
 ## Test plans
 
-A test plan is a game plus the playtests to run on it, saved by name:
-**Test plans** (top right) → **New test plan**. Pick the repo, branch and
-folder, or an exported build, then the tests in order (button masher with
-its seconds and rounds, a to-do list, advanced checks, a vision goal) and
-the hardware profile.
+A test plan is a **preset**: which tests run, their settings and the
+hardware. It works on any game. You pick the game when you run it.
+
+A new lab starts with four presets (change or delete them like your own):
+
+| Preset | Tests | Hardware |
+| --- | --- | --- |
+| Quick check | button masher, 20 s | server |
+| Full check | button masher, 3 rounds of 20 s, then advanced checks | server |
+| Low-end PC check | button masher, 2 rounds of 30 s | low-end |
+| My steps | to-do list (you write the steps on Run) | server |
+
+**Run…** opens a small form: the game's repo, branch and folder (or an
+exported build). It remembers the last game you used in this browser.
+
+Each test, when ticked in the plan form, shows what it does and its own
+settings:
+
+- **1 · Button masher:** seconds and rounds. Works on any game.
+- **2 · To-do list:** steps are different for each game. Leave them empty
+  and write them on Run, or give the helper a goal ("open every menu") and
+  the helper model writes the steps on each run. Steps you type on Run are
+  for that run only; the plan stays a preset.
+- **3 · Advanced checks:** seconds and the kind of game (auto, menus,
+  platformer, topdown, 3d). The game's own tests come from its repo:
+  `bmo/playtest.gd`, `bmo/tests/*.gd`, `bmo/replays/*.gd`. So one plan runs
+  each game's own tests.
+- **5 · A model plays by sight:** a goal, or leave it empty and say it on
+  Run.
+
+If a plan is always for one game, open **Always the same game?** and fill
+it in; Run starts with it picked.
+
+Each plan run shows, per test: the video, the to-do checklist, the
+feedback notes it filed (kind, how bad, what happened, a screenshot you can
+click to make bigger) and the model's write-up.
+
+What goes wrong:
+
+- A to-do test with no steps and no helper goal can't run: Run says so.
+- A build can only have the button masher and vision tests.
+- Videos play in Chrome, Edge and Firefox. Some browsers without H.264
+  show a spinner; use **Download the video**.
 
 Pick lists: with `BMO_FORGE_URL` set (Forgejo, e.g. `http://Forgejo:3000`)
 the repo box lists Forgejo's repos, and GitHub's too when `github.com` is
@@ -99,10 +137,13 @@ host is in `BMO_GIT_TOKEN_HOSTS`, so add `Forgejo:3000` there.
 
 Running one:
 
-- **Run** on the Test plans page,
-- an agent: `bmo_run_plan` with the plan's name (and a `ref`),
+- **Run…** on the Test plans page,
+- an agent: `bmo_run_plan` with the plan's name and the game (`repo`,
+  `ref`, `path` or `build`; `todo` and `goal` when the plan left them empty),
 - a runner, after a push (below),
-- the API: `POST /api/plans/{name or id}/run` with `{"ref","build","by"}`.
+- the API: `POST /api/plans/{name or id}/run` with
+  `{"repo","ref","path","build","todo","goal","by"}`, all optional. With no
+  game it uses the plan's own game, or the demo game.
 
 Plan runs wait in one line and start one at a time, only when the server
 isn't busy (load per core over 80% of `BMO_BUSY_LOAD`, or all run slots in
@@ -128,15 +169,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with: {repository: Wizard815/B.M.O, path: bmo}
-      - run: bmo/scripts/bmo-plan.sh "my game: quick check" "${{ github.sha }}"
+      - run: bmo/scripts/bmo-plan.sh "Quick check" "${{ github.server_url }}/${{ github.repository }}" "${{ github.sha }}"
         env:
           BMO_URL: http://bmo:8070
           BMO_TOKEN: ${{ secrets.BMO_TOKEN }}
 ```
 
 The runner needs curl and jq, and must reach B.M.O. To test an export the
-workflow built, upload it first (`POST /api/builds`) and pass the
-`upload:` id as the third argument.
+workflow built, upload it first (`POST /api/builds`) and set
+`BMO_BUILD=upload:<id>`. Arguments: plan, repo, ref, folder.
+`BMO_TODO` and `BMO_GOAL` fill a to-do test or vision goal the plan left
+empty. The summary lists each test's notes.
 
 ## The watcher
 
@@ -161,10 +204,10 @@ trying again", "👀 gemma picked todo: …").
 | Route | What |
 | --- | --- |
 | `GET /api/plans` | Plans, the newest 100 plan runs (`runs`), whether the server is busy, the models |
-| `POST /api/plans` | Add or change one (`id` to change). Fields: `name`, `repo`, `ref`, `path`, `build`, `exe`, `args`, `profile`, `cpus`, `memory_mb`, `fps_cap`, `tests` (playtest requests), `retries` (-1 = none), `watch` |
+| `POST /api/plans` | Add or change one (`id` to change). Fields: `name`, `repo`, `ref`, `path`, `build`, `exe`, `args`, `profile`, `cpus`, `memory_mb`, `fps_cap`, `tests` (playtest requests), `retries` (-1 = none), `watch`. A to-do test may have no `todo` but a `helper_goal`, or neither (steps on Run) |
 | `DELETE /api/plans/{id}` | Remove it; its past runs stay |
-| `POST /api/plans/{name or id}/run` | Queue a plan run: `{"ref","build","by"}`, all optional |
-| `GET /api/plan-runs/{id}` | One plan run: `result` (queued, running, passed, found, failed), `notes`, `blockers`, `tests` (with to-do `steps` and `video`), `log`, `watch` |
+| `POST /api/plans/{name or id}/run` | Queue a plan run on a game: `{"repo","ref","path","build","todo","goal","by"}`, all optional |
+| `GET /api/plan-runs/{id}` | One plan run: `game`, `result` (queued, running, passed, found, failed), `notes`, `blockers`, `tests` (with to-do `steps`, `video`, `feedback` notes and `writeup` lines), `log`, `watch` |
 | `GET /api/repos?q=`, `/api/repos/branches?repo=`, `/api/repos/files?repo=&ref=` | The pick lists |
 | `POST /api/runs/{id}/todo-help` | `{"goal","todo"}` → `{"todo","why","dropped","warnings","model"}` |
 | `GET /api/runs/{id}/videos/{n}` | A playtest's video (read token works) |

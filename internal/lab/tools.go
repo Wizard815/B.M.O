@@ -210,11 +210,17 @@ func LabTools() []mcp.Tool {
 		},
 		{
 			Name: "bmo_run_plan",
-			Description: "Run a saved test plan by name or id. It waits in B.M.O's queue until the server is free, then starts a fresh run with the plan's playtests. Returns the plan run id; check it with bmo_plans. " +
-				"Pass ref to test a branch or the commit you just pushed.",
+			Description: "Run a saved test plan (a preset: which playtests, hardware, rounds) on a game, by name or id. It waits in B.M.O's queue until the server is free, then starts a fresh run with the plan's playtests. Returns the plan run id; check it with bmo_plans. " +
+				"Give the game: repo, ref (branch or the commit you just pushed) and path (folder with project.godot), or build. Without one the plan uses its own game, or the demo game. " +
+				"If the plan has a to-do test with no steps, pass todo (this game's steps); a vision test with no goal takes goal.",
 			InputSchema: obj(map[string]any{
-				"plan": str("The plan's name or id."),
-				"ref":  str("Branch, tag or commit to test instead of the plan's (optional)."),
+				"plan":  str("The plan's name or id."),
+				"repo":  str("Git repo of the game to test (optional)."),
+				"ref":   str("Branch, tag or commit (optional)."),
+				"path":  str("Folder with project.godot in the repo (optional)."),
+				"build": str("An exported build link or upload:<id> instead of a repo (optional)."),
+				"todo":  str("To-do steps, one a line, for a to-do test the plan left empty (optional)."),
+				"goal":  str("What the vision model should try, for a vision test the plan left empty (optional)."),
 			}, "plan"),
 		},
 		{

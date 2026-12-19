@@ -461,10 +461,13 @@ func (s *MCPServer) call(ctx context.Context, ss *session, name string, rawArgs 
 	case "bmo_plans":
 		return textResult(map[string]any{"plans": s.M.Plans(), "runs": s.M.PlanRuns(20)})
 	case "bmo_run_plan":
-		var plan, ref string
+		var plan string
+		o := RunOptions{By: "agent"}
 		_ = json.Unmarshal(args["plan"], &plan)
-		_ = json.Unmarshal(args["ref"], &ref)
-		f, err := s.M.RunPlan(plan, RunOptions{Ref: ref, By: "agent"})
+		for k, v := range map[string]*string{"repo": &o.Repo, "ref": &o.Ref, "path": &o.Path, "build": &o.Build, "todo": &o.Todo, "goal": &o.Goal} {
+			_ = json.Unmarshal(args[k], v)
+		}
+		f, err := s.M.RunPlan(plan, o)
 		if err != nil {
 			return errResult("%v", err)
 		}

@@ -7,6 +7,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/wizard815/bmo/internal/store"
 )
 
 // Test plans: a game plus the playtests to run on it and their settings,
@@ -50,9 +52,17 @@ type Plan struct {
 // RunOptions change one plan run: a branch or commit (a CI runner passes
 // the pushed commit), or a build link or upload (a CI runner's export).
 type RunOptions struct {
+	// The game, when the plan is a preset for any game (or to test
+	// another one): a repo, branch and folder, or a build.
+	Repo  string `json:"repo"`
 	Ref   string `json:"ref"`
+	Path  string `json:"path"`
 	Build string `json:"build"`
-	By    string `json:"by"`
+	// Game-specific parts a preset leaves empty: the to-do steps and
+	// the vision goal for this game.
+	Todo string `json:"todo"`
+	Goal string `json:"goal"`
+	By   string `json:"by"`
 }
 
 // PlanRun is one time a plan ran.
@@ -69,6 +79,9 @@ type PlanRun struct {
 	Ended    time.Time  `json:"ended"`
 	Waiting  string     `json:"waiting,omitempty"` // why it hasn't started yet
 	Runs     []string   `json:"runs"`              // run ids, the first try first
+	Game     string     `json:"game"`              // what it played, in plain words
+	Repo     string     `json:"repo,omitempty"`
+	Path     string     `json:"path,omitempty"`
 	Tests    []FireTest `json:"tests"`
 	Result   string     `json:"result"` // queued, running, passed, found, failed
 	Notes    int        `json:"notes"`  // new notes in all
@@ -91,6 +104,10 @@ type FireTest struct {
 	Video string `json:"video,omitempty"`
 	// Steps is a to-do list's checklist: "✓ step 1: click Start".
 	Steps []string `json:"steps,omitempty"`
+	// Feedback is the notes this test filed, with their screenshots.
+	Feedback []store.Note `json:"feedback,omitempty"`
+	// Writeup is the model's write-up: the summary and the 🔧 lines.
+	Writeup []string `json:"writeup,omitempty"`
 }
 
 // WatchPick is the watch model's choice after a plan run.
@@ -99,6 +116,17 @@ type WatchPick struct {
 	Pick  string `json:"pick"`
 	Why   string `json:"why"`
 	Goal  string `json:"goal,omitempty"`
+}
+
+// StarterPlans are the presets a new lab starts with. They work on any
+// game: Run asks which one. People change or delete them like their own.
+func StarterPlans() []Plan {
+	return []Plan{
+		{Name: "Quick check", Profile: "server", Retries: 1, Tests: []PlaytestRequest{{Level: "basic", Seconds: 20, Rounds: 1}}},
+		{Name: "Full check", Profile: "server", Retries: 1, Tests: []PlaytestRequest{{Level: "basic", Seconds: 20, Rounds: 3}, {Level: "advanced", Seconds: 20, Preset: "auto"}}},
+		{Name: "Low-end PC check", Profile: "low-end", Retries: 1, Tests: []PlaytestRequest{{Level: "basic", Seconds: 30, Rounds: 2}}},
+		{Name: "My steps", Profile: "server", Retries: 1, Tests: []PlaytestRequest{{Level: "todo"}}},
+	}
 }
 
 // WatchChoices are the only things the watch model may pick.
@@ -123,7 +151,12 @@ func (m *Manager) checkPlan(s *Plan) error {
 		return fmt.Errorf("a plan runs at most 6 playtests")
 	}
 	for i := range s.Tests {
-		if _, err := checkPlaytest(&s.Tests[i]); err != nil {
+		t := &s.Tests[i]
+		t.HelperGoal = clip(oneLine(strings.TrimSpace(t.HelperGoal), 500), 500)
+		if t.Level == "todo" && strings.TrimSpace(t.Todo) == "" {
+			continue // a preset: the steps come with Run, or from the helper
+		}
+		if _, err := checkPlaytest(t); err != nil {
 			return fmt.Errorf("test %d: %v", i+1, err)
 		}
 		if s.Tests[i].Level == "vision" && m.cfg.VisionURL == "" {
@@ -163,13 +196,36 @@ func (m *Manager) checkStart(req StartRequest) error {
 func (s Plan) start(by string, o RunOptions) StartRequest {
 	req := StartRequest{Repo: s.Repo, Ref: s.Ref, Path: s.Path, Label: s.Name, By: by, Build: s.Build, Exe: s.Exe, Args: s.Args,
 		Profile: s.Profile, CPUs: s.CPUs, MemoryMB: s.MemoryMB, FPSCap: s.FPSCap}
-	if o.Ref != "" {
+	switch {
+	case o.Build != "": // another build: no repo
+		req.Repo, req.Ref, req.Path, req.Build, req.Exe, req.Args = "", "", "", o.Build, "", nil
+	case o.Repo != "": // another game: its own branch and folder
+		req.Repo, req.Ref, req.Path, req.Build, req.Exe, req.Args = o.Repo, o.Ref, o.Path, "", "", nil
+	case o.Ref != "":
 		req.Ref = o.Ref
 	}
-	if o.Build != "" {
-		req.Build = o.Build
+	if o.Repo != "" || o.Build != "" {
+		req.Label = s.Name + ": " + labelFor(StartRequest{Repo: req.Repo, Build: req.Build})
 	}
 	return req
+}
+
+// gameOf names what a run of the plan plays, in plain words.
+func gameOf(req StartRequest) string {
+	switch {
+	case req.Build != "":
+		return req.Build
+	case req.Repo == "":
+		return "demo game"
+	}
+	g := req.Repo
+	if req.Ref != "" {
+		g += " @ " + req.Ref
+	}
+	if req.Path != "" {
+		g += " / " + req.Path
+	}
+	return g
 }
 
 // Plans lists the plans, by name.
@@ -181,7 +237,13 @@ func (m *Manager) Plans() []Plan {
 
 func (m *Manager) loadPlans() []Plan {
 	list := []Plan{}
-	_, _ = m.db.GetKV("plans", &list)
+	if found, err := m.db.GetKV("plans", &list); err == nil && !found {
+		list = StarterPlans()
+		for i := range list {
+			list[i].ID = newID()
+		}
+		_ = m.db.PutKV("plans", list)
+	}
 	sort.Slice(list, func(i, j int) bool { return list[i].Name < list[j].Name })
 	return list
 }
@@ -299,21 +361,52 @@ func (m *Manager) RunPlan(id string, o RunOptions) (PlanRun, error) {
 	if !ok {
 		return PlanRun{}, fmt.Errorf("no plan %s", id)
 	}
-	if err := m.checkStart(p.start("", o)); err != nil {
+	req := p.start("", o)
+	if err := m.checkStart(req); err != nil {
 		return PlanRun{}, err
 	}
-	if o.Build != "" {
-		for _, t := range p.Tests {
-			if !buildLevels[t.Level] {
-				return PlanRun{}, fmt.Errorf("plan %s has a %s playtest, which needs a Godot project, not an exported build", p.Name, t.Level)
-			}
-		}
+	tests, err := m.fillTests(p, req, o)
+	if err != nil {
+		return PlanRun{}, err
 	}
 	by := clip(oneLine(o.By, 60), 60)
 	if by == "" {
 		by = "dashboard"
 	}
-	return m.queue(PlanRun{Plan: p.ID, Name: p.Name, By: by, Why: "asked", Ref: o.Ref, Build: o.Build, tests: p.Tests})
+	return m.queue(PlanRun{Plan: p.ID, Name: p.Name, By: by, Why: "asked", Game: gameOf(req), Repo: o.Repo, Path: o.Path,
+		Ref: o.Ref, Build: o.Build, tests: tests})
+}
+
+// fillTests gives one plan run its tests: the preset's, with this game's
+// to-do steps and vision goal where the preset left them empty.
+func (m *Manager) fillTests(p Plan, req StartRequest, o RunOptions) ([]PlaytestRequest, error) {
+	tests := append([]PlaytestRequest(nil), p.Tests...)
+	for i := range tests {
+		t := &tests[i]
+		if req.Build != "" && !buildLevels[t.Level] {
+			return nil, fmt.Errorf("plan %s has a %s playtest, which needs a Godot project, not an exported build", p.Name, t.Level)
+		}
+		switch t.Level {
+		case "todo":
+			if strings.TrimSpace(o.Todo) != "" {
+				t.Todo = o.Todo
+			}
+			if strings.TrimSpace(t.Todo) == "" {
+				if t.HelperGoal == "" {
+					return nil, fmt.Errorf("plan %s has a to-do test with no steps: write this game's steps when you press Run, or give the helper a goal in the plan", p.Name)
+				}
+				continue
+			}
+		case "vision":
+			if t.Goal == "" {
+				t.Goal = clip(strings.TrimSpace(o.Goal), 2000)
+			}
+		}
+		if _, err := checkPlaytest(t); err != nil {
+			return nil, fmt.Errorf("test %d (%s): %v", i+1, t.Level, err)
+		}
+	}
+	return tests, nil
 }
 
 func (m *Manager) queue(f PlanRun) (PlanRun, error) {
@@ -472,8 +565,8 @@ func (m *Manager) fire(ctx context.Context, s Plan, f PlanRun) PlanRun {
 		if pick := m.watchPick(ctx, s, f); pick != nil {
 			f.Watch = pick
 			logf("👀 %s picked %q: %s", pick.Model, pick.Pick, pick.Why)
-			if next := m.followUp(s, *pick); next != nil {
-				nf, err := m.queue(PlanRun{Plan: s.ID, Name: s.Name, By: "watcher", Why: "follow-up: " + pick.Pick, Ref: f.Ref, Build: f.Build, tests: next, depth: f.depth + 1})
+			if next := m.followUp(tests, *pick); next != nil {
+				nf, err := m.queue(PlanRun{Plan: s.ID, Name: s.Name, By: "watcher", Why: "follow-up: " + pick.Pick, Game: f.Game, Repo: f.Repo, Path: f.Path, Ref: f.Ref, Build: f.Build, tests: next, depth: f.depth + 1})
 				if err != nil {
 					logf("couldn't queue the follow-up: %v", err)
 				} else {
@@ -494,7 +587,7 @@ var errBusy = fmt.Errorf("busy")
 // fireOnce runs the tests on one new run. It returns the lab's error when
 // the run or a test broke for reasons that aren't the game's.
 func (m *Manager) fireOnce(ctx context.Context, s Plan, tests []PlaytestRequest, f *PlanRun) ([]FireTest, error) {
-	r, err := m.Start(s.start("plan: "+s.Name, RunOptions{Ref: f.Ref, Build: f.Build}))
+	r, err := m.Start(s.start("plan: "+s.Name, RunOptions{Repo: f.Repo, Ref: f.Ref, Path: f.Path, Build: f.Build}))
 	if err != nil {
 		if strings.Contains(err.Error(), "busy") || strings.Contains(err.Error(), "are free") {
 			return nil, errBusy
@@ -511,6 +604,9 @@ func (m *Manager) fireOnce(ctx context.Context, s Plan, tests []PlaytestRequest,
 	}
 	var out []FireTest
 	for _, t := range tests {
+		if strings.TrimSpace(t.Todo) == "" && t.HelperGoal != "" {
+			t.helperGoal = t.HelperGoal
+		}
 		if t.helperGoal != "" {
 			help, err := m.TodoHelp(ctx, r.ID, t.helperGoal, "")
 			if err != nil || help.Todo == "" {
@@ -523,6 +619,11 @@ func (m *Manager) fireOnce(ctx context.Context, s Plan, tests []PlaytestRequest,
 			}
 			t.Todo = help.Todo
 		}
+		before := 0
+		old, _ := m.db.Notes(r.ID)
+		for _, n := range old {
+			before = max(before, n.N)
+		}
 		done, err := m.StartPlaytest(r.ID, t, "plan: "+s.Name)
 		if err != nil {
 			return out, fmt.Errorf("the %s playtest didn't start: %v", t.Level, err)
@@ -534,10 +635,19 @@ func (m *Manager) fireOnce(ctx context.Context, s Plan, tests []PlaytestRequest,
 		}
 		p, _ := m.PlaytestOf(r.ID)
 		ft := FireTest{Run: r.ID, Level: p.Level, State: p.State, Error: p.Error, Found: p.Found, Video: p.Video}
-		if p.Level == "todo" {
-			for _, d := range p.Did {
-				if strings.HasPrefix(d, "✓ step") || strings.HasPrefix(d, "✗ step") {
-					ft.Steps = append(ft.Steps, d)
+		for _, d := range p.Did {
+			switch {
+			case p.Level == "todo" && (strings.HasPrefix(d, "✓ step") || strings.HasPrefix(d, "✗ step")):
+				ft.Steps = append(ft.Steps, d)
+			case strings.HasPrefix(d, "📝 ") && !strings.HasPrefix(d, "📝 Asking"), strings.HasPrefix(d, "🔧 "):
+				ft.Writeup = append(ft.Writeup, d)
+			}
+		}
+		if notes, _ := m.db.Notes(r.ID); len(notes) > 0 {
+			for _, n := range notes {
+				if n.N > before {
+					n.Repro = ""
+					ft.Feedback = append(ft.Feedback, n)
 				}
 			}
 		}
@@ -650,17 +760,17 @@ func kindOf(s Plan) string {
 }
 
 // followUp turns the watch model's pick into playtests (nil = none).
-func (m *Manager) followUp(s Plan, p WatchPick) []PlaytestRequest {
+func (m *Manager) followUp(tests []PlaytestRequest, p WatchPick) []PlaytestRequest {
 	switch p.Pick {
 	case "rerun":
-		return s.Tests
+		return tests
 	case "more_rounds":
 		return []PlaytestRequest{{Level: "basic", Rounds: 5, Seconds: 20, NoReport: true}}
 	case "advanced":
 		return []PlaytestRequest{{Level: "advanced"}}
 	case "vision":
 		goal := p.Goal
-		for _, t := range s.Tests {
+		for _, t := range tests {
 			if t.Level == "vision" && t.Goal != "" {
 				goal = t.Goal
 			}

@@ -89,8 +89,9 @@ A to-do list can be turned into a test file with `bmo_todo_to_test`.
 Levels 1, 2, 3 and 5 all get a write-up when `BMO_REPORT_MODEL` is set: a
 chat model on Argos reads what the tester did, plus three screenshots, and
 writes notes (unverified, like an agent's) and `🔧 test:` fixes for failed
-to-do steps. The to-do helper writes steps for you, and schedules run the
-tests by themselves with a video of each ([schedules.md](schedules.md)).
+to-do steps. The to-do helper writes steps for you, and test plans run a
+saved set of tests with one button (or from a Forgejo runner), with a video
+of each ([plans.md](plans.md)).
 
 Any level: mark the hard bits with `Bmo.tried/made_it/failed` and B.M.O
 says "made it 2 of 14 tries" ([playtest.md](playtest.md#challenges-did-the-jump-work)).

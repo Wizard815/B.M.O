@@ -35,12 +35,11 @@ All settings are environment variables, usually in `.env`.
 | `BMO_DIE_FAST` | `15s` | A death sooner than this after spawning is noted as "died too fast" ([playtest.md](playtest.md)) |
 | `BMO_VISION_URL` | empty (off) | The vision playtest's model server (`/v1`, e.g. Argos). See [vision.md](vision.md) for `BMO_VISION_KEY`, `BMO_VISION_SERVER`, `BMO_VISION_MODELS`, `BMO_VISION_WIDTH`, `BMO_VISION_HISTORY`, `BMO_VISION_MAX_MINUTES` |
 | `BMO_MODEL_URL`, `BMO_MODEL_KEY` | `BMO_VISION_URL` and its key | Where chat models are asked (Argos's `/v1`) |
-| `BMO_REPORT_MODEL` | empty (off) | Writes up every playtest; old name `BMO_VISION_REPORT_MODEL` ([schedules.md](schedules.md)) |
+| `BMO_REPORT_MODEL` | empty (off) | Writes up every playtest; old name `BMO_VISION_REPORT_MODEL` ([plans.md](plans.md)) |
 | `BMO_HELPER_MODEL` | the report model | Writes to-do lists from what B.M.O sees |
-| `BMO_WATCH_MODEL` | the report model | Picks one follow-up after a scheduled run (empty = code rules only) |
+| `BMO_WATCH_MODEL` | the report model | Picks one follow-up after a plan run (empty = code rules only) |
 | `BMO_RECORD` | `on` | Film each playtest (`off` = no videos) |
 | `BMO_RECORD_FPS` | `8` | Video frames a second |
-| `TZ` | UTC | The clock schedules use for "every day at" and windows |
 | `BMO_CHALLENGE_PASS` | `0.3` | Challenges made by fewer than this share of tries (5 tries or more) get a `too_hard` note ([playtest.md](playtest.md#challenges-did-the-jump-work)) |
 | `BMO_MAX_LIFE` | `60m` | No run lives longer than this |
 | `BMO_KEEP_RUNS` | `200` | Screenshots are kept for this many recent runs; older runs keep their logs and numbers |
@@ -48,6 +47,7 @@ All settings are environment variables, usually in `.env`.
 | `BMO_BUILD_MAX_MB` | `4096` | Largest build archive (download or upload); unpacked it may be four times that ([builds.md](builds.md)) |
 | `BMO_GIT_TOKEN` | empty | Read-only token for private repos |
 | `BMO_GIT_TOKEN_HOSTS` | empty | Hosts the token is sent to; it is never sent anywhere else |
+| `BMO_FORGE_URL` | empty | Forgejo (e.g. `http://Forgejo:3000`) for the repo, branch, folder and build pick lists; put its host in `BMO_GIT_TOKEN_HOSTS` for private repos ([plans.md](plans.md)) |
 | `BMO_GPU` | empty | Standalone only: `nvidia` allows GPU runs; see [gpu.md](gpu.md) |
 
 The Docker settings (`BMO_DOCKER_HOST`, `BMO_RUN_HOST`, `BMO_RUN_BIND`,

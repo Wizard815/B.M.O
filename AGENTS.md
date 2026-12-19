@@ -11,7 +11,7 @@ Dashboard. Go 1.24, one module, no build step for the page
 | --- | --- |
 | `cmd/bmo` | the lab: config from `BMO_*`, startup, shutdown |
 | `cmd/bmo-runner` | runs inside each run container: display, noVNC, import, MCP Runtime; `BMO_MODE=build` runs an exported game from any engine instead (`internal/runner/build.go`, `docs/builds.md`) |
-| `internal/lab` | run manager, MCP endpoint, API, dashboard, login; where runs live: `host.go` (own Docker), `workshop.go` (Workshop); playtests and feedback: `playtest.go`, `playtest_bot.gd` (the in-game bot), `feedback.go`; a model playing by sight: `vision.go`; write-ups `writeup.go`, the to-do helper `todohelp.go`, schedules and the watcher `schedule.go`, videos `video.go` (runner side `internal/runner/video.go`) |
+| `internal/lab` | run manager, MCP endpoint, API, dashboard, login; where runs live: `host.go` (own Docker), `workshop.go` (Workshop); playtests and feedback: `playtest.go`, `playtest_bot.gd` (the in-game bot), `feedback.go`; a model playing by sight: `vision.go`; write-ups `writeup.go`, the to-do helper `todohelp.go`, test plans and the watcher `plans.go`, repo pick lists `repos.go`, videos `video.go` (runner side `internal/runner/video.go`) |
 | `internal/runner` | project prep (probe autoload, file log), log and probe feeds, runner API |
 | `internal/docker` | minimal Docker Engine API client |
 | `internal/store` | SQLite: runs, steps, logs, samples, CPU and memory readings |
@@ -42,10 +42,14 @@ Dashboard. Go 1.24, one module, no build step for the page
   write-up (`BMO_REPORT_MODEL`) only files notes of a listed kind and
   severity, source `model`, unverified until Wizard says so; the helper's
   to-do lines must each parse or are dropped; the watcher only picks from
-  `WatchChoices`, one follow-up per scheduled run. Nothing a model writes
+  `WatchChoices`, one follow-up per plan run. Nothing a model writes
   is run as code.
-- **Schedules never bog down the server:** one scheduled run at a time, no
-  start while busy (`busyWhy`), reruns only for the lab's faults.
+- **Plan runs never bog down the server:** one at a time from one queue,
+  no start while busy (`busyWhy`), reruns only for the lab's faults, no
+  timers.
+- **Pick lists only read.** `repos.go` asks Forgejo/GitHub APIs and git;
+  the git token goes only to `BMO_GIT_TOKEN_HOSTS`, and only repos in
+  `BMO_REPO_HOSTS` are listed.
 - **Builds are played from outside.** A build run gets only keys, mouse
   and screenshots (xdotool, xwd) and its own output; nothing goes into the
   game. Archives unpack inside the run folder only (no links, size cap), and

@@ -164,11 +164,11 @@ async function route() {
   const me = await fetch("/api/me", {credentials:"same-origin"}).then(r => r.json()).catch(() => null);
   if (!me) { app.innerHTML = `<div class="card err">B.M.O isn't answering. Check that its container is running.</div>`; return; }
   if (me.access !== "full") { showLogin(); return; }
-  $("#nav").innerHTML = `<a class="btn" href="#/">All runs</a> <a class="btn" href="#/schedules">Schedules</a>` + (me.open ? "" : `<button id="out">Sign out</button>`);
+  $("#nav").innerHTML = `<a class="btn" href="#/">All runs</a> <a class="btn" href="#/plans">Test plans</a>` + (me.open ? "" : `<button id="out">Sign out</button>`);
   if ($("#out")) $("#out").onclick = async () => { await fetch("/logout", {method:"POST"}); showLogin(); };
   info = await api("/api/info").catch(() => null);
   const m = location.hash.match(/^#\/runs\/([\w-]+)/);
-  if (m) runPage(m[1]); else if (location.hash.startsWith("#/schedules")) schedulesPage(); else listPage();
+  if (m) runPage(m[1]); else if (location.hash.startsWith("#/plans")) plansPage(); else listPage();
 }
 window.addEventListener("hashchange", route);
 
@@ -209,6 +209,7 @@ async function listPage() {
     const adv = $("#pt0").querySelector('option[value="advanced"]');
     adv.hidden = b; if (b && $("#pt0").value === "advanced") $("#pt0").value = "basic";
   };
+  pickers({repo:"repo", ref:"ref", path:"path", build:"blink", demo:true});
   $("#sf").onsubmit = async e => {
     e.preventDefault();
     const st = $("#sfst"); st.textContent = "Starting…"; st.className = "status";
@@ -257,102 +258,157 @@ async function listPage() {
   timer = setInterval(() => load().catch(() => {}), 3000);
 }
 
-/* ---------- schedules ---------- */
-async function schedulesPage() {
+/* ---------- pick lists (Forgejo, GitHub) ---------- */
+// pickers turns the repo, branch, folder and build boxes into drop-downs
+// when B.M.O can list repos. "Type it" keeps the text box for anything else.
+async function pickers(ids) {
+  if (!info || !(info.repo_sources || []).length) return;
+  const OTHER = "__other";
+  const box = id => $("#" + id);
+  const drop = (id, items, keep) => {
+    const input = box(id); if (!input) return null;
+    let sel = box(id + "_pick");
+    if (!sel) {
+      sel = document.createElement("select"); sel.id = id + "_pick";
+      input.parentNode.insertBefore(sel, input);
+      const lab = document.querySelector(`label[for="${id}"]`); if (lab) lab.htmlFor = sel.id;
+      sel.onchange = () => { input.hidden = sel.value !== OTHER; input.value = sel.value === OTHER ? "" : sel.value; if (sel.value === OTHER) input.focus(); input.dispatchEvent(new Event("change")); };
+    }
+    sel.innerHTML = items.map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join("") + `<option value="${OTHER}">Type it…</option>`;
+    const want = keep !== undefined ? keep : input.value;
+    if (items.some(([v]) => v === want)) { sel.value = want; input.hidden = true; input.value = want; }
+    else if (want) { sel.value = OTHER; input.hidden = false; }
+    else { sel.value = items.length ? items[0][0] : OTHER; input.hidden = sel.value !== OTHER; input.value = sel.value === OTHER ? "" : sel.value; }
+    return sel;
+  };
+  const files = async () => {
+    const repo = box(ids.repo).value.trim(); if (!repo) return;
+    const ref = ids.ref ? box(ids.ref).value.trim() : "";
+    try {
+      const f = await api(`/api/repos/files?repo=${encodeURIComponent(repo)}&ref=${encodeURIComponent(ref)}`);
+      if (ids.path) drop(ids.path, f.folders.map(d => [d, d === "" ? "(top of repo)" : d]));
+      if (ids.build) drop(ids.build, [["", "(none)"], ...f.builds.map(b => [b.url, `${b.release}: ${b.name}`])], box(ids.build).value);
+    } catch {}
+  };
+  const clear = id => {
+    const input = box(id), sel = box(id + "_pick"); if (!input) return;
+    if (sel) { const lab = document.querySelector(`label[for="${sel.id}"]`); if (lab) lab.htmlFor = id; sel.remove(); }
+    input.hidden = false; input.value = "";
+  };
+  const branches = async () => {
+    const repo = box(ids.repo).value.trim();
+    if (!repo) { [ids.ref, ids.path].forEach(id => id && clear(id)); return; }
+    if (!ids.ref) return files();
+    try { const b = await api(`/api/repos/branches?repo=${encodeURIComponent(repo)}`); drop(ids.ref, b.branches.map(x => [x, x])); } catch {}
+    files();
+  };
+  try {
+    const d = await api("/api/repos");
+    drop(ids.repo, [...(ids.demo ? [["", "Demo game"]] : []), ...d.repos.map(r => [r.clone_url, `${r.name}${r.private ? " (private)" : ""} · ${r.source}`])]);
+    box(ids.repo).addEventListener("change", branches);
+    if (ids.ref) box(ids.ref).addEventListener("change", files);
+    branches();
+  } catch (err) { /* no list: the text boxes stay */ }
+}
+
+/* ---------- test plans ---------- */
+async function plansPage() {
   app.innerHTML = `
-  <section class="card"><h2>Schedules</h2>
-    <p class="muted" style="margin-top:0">B.M.O tests a game by itself on a timer or after each push, one run at a time, only when the server isn't busy. When a test breaks because of the lab (not the game), it tries again. A watch model can pick one follow-up test from a fixed list.</p>
-    <p id="schinfo" class="kv"></p>
-    <div style="overflow-x:auto"><table><thead><tr><th>Game</th><th>When</th><th>Tests</th><th>Next</th><th>Last</th><th></th></tr></thead><tbody id="schrows"><tr><td colspan="6" class="muted">Loading…</td></tr></tbody></table></div>
-    <p id="schst" class="status" role="status" aria-live="polite"></p>
+  <section class="card"><h2>Test plans</h2>
+    <p class="muted" style="margin-top:0">A test plan is a game plus the playtests to run on it, saved by name. Press Run, ask an agent (bmo_run_plan), or let a Forgejo runner run it after a push (scripts/bmo-plan.sh). Plan runs wait in one line and start when the server isn't busy. If the lab breaks (not the game), B.M.O tries again; a watch model can add one follow-up test.</p>
+    <p id="plinfo" class="kv"></p>
+    <div style="overflow-x:auto"><table><thead><tr><th>Plan</th><th>Game</th><th>Tests</th><th>Last</th><th></th></tr></thead><tbody id="plrows"><tr><td colspan="5" class="muted">Loading…</td></tr></tbody></table></div>
+    <p id="plst" class="status" role="status" aria-live="polite"></p>
   </section>
-  <section class="card"><h2>Add a schedule</h2>
-    <form id="schf" class="grid schform">
-      <div><label for="sname">Name</label><input id="sname" placeholder="my game nightly"></div>
-      <div class="wide"><label for="srepo">Git repo (or leave empty and give a build link)</label><input id="srepo" placeholder="https://github.com/you/game"></div>
-      <div><label for="sref">Branch</label><input id="sref" placeholder="main"></div>
-      <div><label for="spath">Folder with project.godot</label><input id="spath" placeholder="(top of repo)"></div>
-      <div class="wide"><label for="sbuild">…or a link to an exported Linux build</label><input id="sbuild" placeholder="https://forgejo.example/you/game/releases/download/latest/game-linux.zip"></div>
-      <div><label for="swhen">When</label><select id="swhen"><option value="daily">Every day at</option><option value="every">Every few hours</option><option value="push">After each push</option></select></div>
-      <div><label for="sat" id="satl">Time (this server's clock)</label><input id="sat" value="03:00"></div>
-      <div><label for="sfrom">Only start between (optional)</label><input id="sfrom" placeholder="22:00"></div>
-      <div><label for="sto">and</label><input id="sto" placeholder="06:00"></div>
-      <div><label for="sprof">Hardware</label><select id="sprof">${(info ? info.profiles : []).map(p => `<option value="${esc(p.name)}">${esc(p.name)}</option>`).join("")}</select></div>
-      <div><label for="sretry">Tries when the lab breaks</label><input id="sretry" type="number" min="0" max="3" value="1"></div>
+  <section class="card"><h2 id="plformh">New test plan</h2>
+    <form id="plf" class="grid schform">
+      <div><label for="pname">Name</label><input id="pname" required placeholder="my game: quick check"></div>
+      <div class="wide"><label for="prepo">Git repo (empty for the demo game, or use a build link below)</label><input id="prepo" placeholder="https://github.com/you/game"></div>
+      <div><label for="pref">Branch</label><input id="pref" placeholder="main"></div>
+      <div><label for="ppath">Folder with project.godot</label><input id="ppath" placeholder="(top of repo)"></div>
+      <div class="wide"><label for="pbuild">…or an exported Linux build</label><input id="pbuild" placeholder="https://forgejo.example/you/game/releases/download/latest/game-linux.zip"></div>
+      <div><label for="pprof">Hardware</label><select id="pprof">${(info ? info.profiles : []).map(p => `<option value="${esc(p.name)}">${esc(p.name)}</option>`).join("")}</select></div>
+      <div><label for="pretry">Tries when the lab breaks</label><input id="pretry" type="number" min="0" max="3" value="1"></div>
       <fieldset class="wide" style="border:0;padding:0;margin:0"><legend>Tests, in order</legend>
         <label class="check"><input type="checkbox" id="tbasic" checked> 1 · Button masher</label>
         <label class="check"><input type="checkbox" id="ttodo"> 2 · To-do list</label>
         <label class="check"><input type="checkbox" id="tadv"> 3 · Advanced checks</label>
         <label class="check"><input type="checkbox" id="tvis"> 5 · A model plays by sight</label>
       </fieldset>
-      <div class="wide" id="stodow" hidden><label for="stodo">To-do steps, one a line</label><textarea id="stodo" spellcheck="false" placeholder="click Start&#10;hold Right 2&#10;check Player:health == 100"></textarea></div>
-      <div class="wide" id="sgoalw" hidden><label for="sgoal">What should the model try?</label><input id="sgoal" placeholder="get to the door on the right"></div>
-      <label class="check wide"><input type="checkbox" id="swatch"> Let the watch model pick a follow-up test${info && info.watch_model ? "" : " (needs BMO_WATCH_MODEL or BMO_REPORT_MODEL)"}</label>
-      <div><button class="primary" type="submit">Save schedule</button></div>
+      <div id="tbasicw"><label for="psec">Mash for (seconds)</label><input id="psec" type="number" min="3" max="120" value="20"></div>
+      <div id="tbasicr"><label for="prounds">Rounds</label><input id="prounds" type="number" min="1" max="5" value="1"></div>
+      <div class="wide" id="ptodow" hidden><label for="ptodo">To-do steps, one a line</label><textarea id="ptodo" spellcheck="false" placeholder="click Start&#10;hold Right 2&#10;check Player:health == 100"></textarea></div>
+      <div class="wide" id="pgoalw" hidden><label for="pgoal">What should the model try?</label><input id="pgoal" placeholder="get to the door on the right"></div>
+      <label class="check wide"><input type="checkbox" id="pwatch"> Let the watch model add a follow-up test${info && info.watch_model ? "" : " (needs BMO_WATCH_MODEL or BMO_REPORT_MODEL)"}</label>
+      <div><button class="primary" type="submit">Save plan</button> <button type="button" id="pnew" hidden>New plan instead</button></div>
     </form>
-    <p id="schfst" class="status" role="status"></p>
+    <p id="plfst" class="status" role="status"></p>
   </section>
-  <section class="card"><h2>Scheduled runs</h2>
+  <section class="card"><h2>Plan runs</h2>
     <p class="muted" style="margin-top:0">Newest first. Open one for its tests, to-do checklist, videos and what the watcher did.</p>
-    <div id="fires"><p class="muted">Loading…</p></div>
+    <div id="pruns"><p class="muted">Loading…</p></div>
   </section>`;
-  const whenLabel = () => {
-    const w = $("#swhen").value;
-    $("#satl").textContent = w === "daily" ? "Time (this server's clock)" : w === "every" ? "Every (hours)" : "Checks the branch every 10 minutes";
-    $("#sat").disabled = w === "push";
-    if (w === "every" && !/^\d+$/.test($("#sat").value)) $("#sat").value = "6";
-    if (w === "daily" && !/:/.test($("#sat").value)) $("#sat").value = "03:00";
+  let editing = "", plans = [];
+  $("#ttodo").onchange = () => $("#ptodow").hidden = !$("#ttodo").checked;
+  $("#tvis").onchange = () => $("#pgoalw").hidden = !$("#tvis").checked;
+  pickers({repo:"prepo", ref:"pref", path:"ppath", build:"pbuild", demo:true});
+  const fill = p => {
+    editing = p ? p.id : "";
+    $("#plformh").textContent = p ? `Change “${p.name}”` : "New test plan"; $("#pnew").hidden = !p;
+    const set = (id, v) => { const el = $("#" + id); el.value = v || ""; const pick = $("#" + id + "_pick"); if (pick) { const ok = [...pick.options].some(o => o.value === el.value); pick.value = ok ? el.value : "__other"; el.hidden = ok; } };
+    set("pname", p && p.name); set("prepo", p && p.repo); set("pref", p && p.ref); set("ppath", p && p.path); set("pbuild", p && p.build);
+    if (p) { $("#pprof").value = p.profile || $("#pprof").value; $("#pretry").value = p.retries; $("#pwatch").checked = p.watch; }
+    const t = lvl => p ? p.tests.find(x => x.level === lvl) : null;
+    $("#tbasic").checked = p ? !!t("basic") : true; $("#ttodo").checked = !!t("todo"); $("#tadv").checked = !!t("advanced"); $("#tvis").checked = !!t("vision");
+    $("#ptodo").value = t("todo") ? t("todo").todo : ""; $("#pgoal").value = t("vision") ? t("vision").goal : "";
+    if (t("basic")) { $("#psec").value = t("basic").seconds || 20; $("#prounds").value = t("basic").rounds || 1; }
+    $("#ttodo").onchange(); $("#tvis").onchange();
+    if (p) $("#plf").scrollIntoView({behavior:"smooth"});
   };
-  $("#swhen").onchange = whenLabel;
-  $("#ttodo").onchange = () => $("#stodow").hidden = !$("#ttodo").checked;
-  $("#tvis").onchange = () => $("#sgoalw").hidden = !$("#tvis").checked;
-  $("#schf").onsubmit = async e => {
+  $("#pnew").onclick = () => fill(null);
+  $("#plf").onsubmit = async e => {
     e.preventDefault();
-    const st = $("#schfst"); st.className = "status"; st.textContent = "Saving…";
+    const st = $("#plfst"); st.className = "status"; st.textContent = "Saving…";
     const tests = [];
-    if ($("#tbasic").checked) tests.push({level:"basic"});
-    if ($("#ttodo").checked) tests.push({level:"todo", todo:$("#stodo").value});
-    if ($("#tadv").checked) tests.push({level:"advanced"});
-    if ($("#tvis").checked) tests.push({level:"vision", goal:$("#sgoal").value.trim()});
-    const w = $("#swhen").value, build = $("#sbuild").value.trim();
-    const body = {name:$("#sname").value.trim(), enabled:true, repo:build ? "" : $("#srepo").value.trim(), ref:$("#sref").value.trim(), path:$("#spath").value.trim(),
-      build, profile:$("#sprof").value, retries:Number($("#sretry").value), tests, watch:$("#swatch").checked,
-      from:$("#sfrom").value.trim(), to:$("#sto").value.trim(),
-      daily: w === "daily" ? $("#sat").value.trim() : "", every: w === "every" ? (Number($("#sat").value) || 6) + "h" : "", on_push: w === "push"};
-    if (body.retries === 0) body.retries = -1;
-    try { await api("/api/schedules", {method:"POST", body:JSON.stringify(body)}); st.textContent = "Saved."; load(); }
+    if ($("#tbasic").checked) tests.push({level:"basic", seconds:Number($("#psec").value) || 20, rounds:Number($("#prounds").value) || 1});
+    if ($("#ttodo").checked) tests.push({level:"todo", todo:$("#ptodo").value});
+    if ($("#tadv").checked) tests.push({level:"advanced", seconds:Number($("#psec").value) || 20});
+    if ($("#tvis").checked) tests.push({level:"vision", goal:$("#pgoal").value.trim()});
+    const build = $("#pbuild").value.trim();
+    const body = {id:editing, name:$("#pname").value.trim(), repo:build ? "" : $("#prepo").value.trim(), ref:build ? "" : $("#pref").value.trim(), path:build ? "" : $("#ppath").value.trim(),
+      build, profile:$("#pprof").value, retries:Number($("#pretry").value) || -1, tests, watch:$("#pwatch").checked};
+    try { await api("/api/plans", {method:"POST", body:JSON.stringify(body)}); st.textContent = editing ? "Saved." : "Saved. Press Run in the list above."; fill(null); load(); }
     catch (err) { st.textContent = err.message; st.className = "status err"; }
   };
-  const when = s => s.daily ? `every day at ${esc(s.daily)}` : s.every ? `every ${esc(s.every)}` : "after each push";
   const level = {basic:"masher", todo:"to-do", advanced:"advanced", vision:"vision"};
   const load = async () => {
-    const d = await api("/api/schedules");
-    $("#schinfo").innerHTML = `<span>Right now: <b>${d.busy ? esc(d.busy) : "free to run"}</b></span><span>Write-ups: <b>${esc(d.report_model || "off")}</b></span><span>To-do helper: <b>${esc(d.helper_model || "off")}</b></span><span>Watcher: <b>${esc(d.watch_model || "code rules only")}</b></span>`;
-    $("#schrows").innerHTML = d.schedules.length ? d.schedules.map(s => `<tr>
-      <td><b>${esc(s.name)}</b><div class="muted" style="font-size:12px">${esc(s.repo || s.build)}${s.ref ? " @ " + esc(s.ref) : ""}</div></td>
-      <td>${when(s)}${s.from ? `<div class="muted" style="font-size:12px">only ${esc(s.from)}–${esc(s.to)}</div>` : ""}</td>
-      <td>${s.tests.map(t => esc(level[t.level] || t.level)).join(", ")}${s.watch ? " + watcher" : ""}</td>
-      <td>${s.enabled ? esc(new Date(s.next_at).toLocaleString()) : "<span class=muted>paused</span>"}${s.waiting ? `<div class="muted" style="font-size:12px">${esc(s.waiting)}</div>` : ""}</td>
-      <td>${esc(ago(s.last_at)) || "never"}</td>
-      <td style="white-space:nowrap"><button data-run="${esc(s.id)}">Run now</button> <button data-pause="${esc(s.id)}">${s.enabled ? "Pause" : "Resume"}</button> <button data-del="${esc(s.id)}" aria-label="Delete schedule ${esc(s.name)}">Delete</button></td></tr>`).join("")
-      : `<tr><td colspan="6" class="muted">No schedules yet. Add one below.</td></tr>`;
-    const st = $("#schst");
-    document.querySelectorAll("[data-run]").forEach(b => b.onclick = async () => { try { await api(`/api/schedules/${b.dataset.run}/run`, {method:"POST"}); st.textContent = "It starts as soon as the server isn't busy."; load(); } catch (err) { st.textContent = err.message; } });
-    document.querySelectorAll("[data-del]").forEach(b => b.onclick = async () => { try { await api(`/api/schedules/${b.dataset.del}`, {method:"DELETE"}); st.textContent = "Deleted. Its past runs stay below."; load(); } catch (err) { st.textContent = err.message; } });
-    document.querySelectorAll("[data-pause]").forEach(b => b.onclick = async () => { const s = d.schedules.find(x => x.id === b.dataset.pause); try { await api("/api/schedules", {method:"POST", body:JSON.stringify({...s, enabled:!s.enabled})}); load(); } catch (err) { st.textContent = err.message; } });
-    const open = new Set([...document.querySelectorAll("#fires details[open]")].map(x => x.dataset.id));
-    $("#fires").innerHTML = d.fires.length ? d.fires.map(f => `<details class="past" data-id="${esc(f.id)}"${open.has(f.id) ? " open" : ""}><summary><b>${esc(f.name)}</b> · ${esc(ago(f.started))} · ${esc(f.why)} · ${badge(f.result)} · ${f.notes} new ${f.notes === 1 ? "note" : "notes"}${f.runs.length > 1 ? ` · ${f.runs.length} tries` : ""}${f.watch ? ` · watcher: ${esc(f.watch.pick)}` : ""}</summary>
-      <table><thead><tr><th>Test</th><th>Result</th><th>New notes</th><th>Checklist</th><th>Video</th><th>Run</th></tr></thead><tbody>${f.tests.map(t => {
+    const d = await api("/api/plans"); plans = d.plans || []; d.plans = plans; d.runs = d.runs || [];
+    const waiting = d.runs.filter(r => r.result === "queued").length;
+    $("#plinfo").innerHTML = `<span>Right now: <b>${d.busy ? esc(d.busy) : "free to run"}</b></span>${waiting ? `<span>Waiting: <b>${waiting}</b></span>` : ""}<span>Write-ups: <b>${esc(d.report_model || "off")}</b></span><span>To-do helper: <b>${esc(d.helper_model || "off")}</b></span><span>Watcher: <b>${esc(d.watch_model || "code rules only")}</b></span>`;
+    $("#plrows").innerHTML = d.plans.length ? d.plans.map(p => `<tr>
+      <td><b>${esc(p.name)}</b></td>
+      <td><span style="font-size:13px">${esc(p.build || p.repo || "demo game")}${p.ref ? " @ " + esc(p.ref) : ""}${p.path ? " / " + esc(p.path) : ""}</span></td>
+      <td>${p.tests.map(t => esc(level[t.level] || t.level)).join(", ")}${p.watch ? " + watcher" : ""}</td>
+      <td>${p.last ? badge(p.last) + " " + esc(ago(p.last_at)) : "never"}</td>
+      <td style="white-space:nowrap"><button class="primary" data-run="${esc(p.id)}" aria-label="Run plan ${esc(p.name)}">Run</button> <button data-edit="${esc(p.id)}" aria-label="Change plan ${esc(p.name)}">Change</button> <button data-del="${esc(p.id)}" aria-label="Delete plan ${esc(p.name)}">Delete</button></td></tr>`).join("")
+      : `<tr><td colspan="5" class="muted">No test plans yet. Make one below.</td></tr>`;
+    const st = $("#plst");
+    document.querySelectorAll("[data-run]").forEach(b => b.onclick = async () => { try { await api(`/api/plans/${b.dataset.run}/run`, {method:"POST", body:"{}"}); st.textContent = "Queued. It starts as soon as the server is free."; load(); } catch (err) { st.textContent = err.message; } });
+    document.querySelectorAll("[data-edit]").forEach(b => b.onclick = () => fill(plans.find(x => x.id === b.dataset.edit)));
+    document.querySelectorAll("[data-del]").forEach(b => b.onclick = async () => { try { await api(`/api/plans/${b.dataset.del}`, {method:"DELETE"}); st.textContent = "Deleted. Its past runs stay below."; load(); } catch (err) { st.textContent = err.message; } });
+    const open = new Set([...document.querySelectorAll("#pruns details[open]")].map(x => x.dataset.id));
+    $("#pruns").innerHTML = d.runs.length ? d.runs.map(f => `<details class="past" data-id="${esc(f.id)}"${open.has(f.id) ? " open" : ""}><summary><b>${esc(f.name)}</b> · ${esc(ago(f.queued))} · by ${esc(f.by)}${f.why !== "asked" ? " · " + esc(f.why) : ""}${f.ref ? " · " + esc(f.ref.slice(0, 12)) : ""} · ${badge(f.result)}${f.waiting ? ` <span class="muted">${esc(f.waiting)}</span>` : ""} · ${f.notes} new ${f.notes === 1 ? "note" : "notes"}${f.blockers ? ` (<span class="err">${f.blockers} ${f.blockers === 1 ? "blocker" : "blockers"}</span>)` : ""}${(f.runs || []).length > 1 ? ` · ${f.runs.length} tries` : ""}${f.watch ? ` · watcher: ${esc(f.watch.pick)}` : ""}</summary>
+      ${(f.tests || []).length ? `<table><thead><tr><th>Test</th><th>Result</th><th>New notes</th><th>Checklist</th><th>Video</th><th>Run</th></tr></thead><tbody>${(f.tests || []).map(t => {
         const ok = (t.steps || []).filter(x => x.startsWith("✓")).length;
         return `<tr><td>${esc(level[t.level] || t.level)}</td><td>${badge(t.state)}${t.error ? `<div class="muted" style="font-size:12px">${esc(t.error)}</div>` : ""}</td><td class="num">${t.found}</td>
         <td>${t.steps && t.steps.length ? `${ok} of ${t.steps.length} passed<ul class="did" style="font-size:12px">${t.steps.map(x => `<li>${esc(x)}</li>`).join("")}</ul>` : "–"}</td>
         <td>${t.video ? `<video controls preload="none" src="${esc(t.video)}" style="width:280px" aria-label="Video of the ${esc(t.level)} test"></video>` : "–"}</td>
-        <td><a href="#/runs/${esc(t.run)}">open</a></td></tr>`; }).join("")}</tbody></table>
+        <td><a href="#/runs/${esc(t.run)}">open</a></td></tr>`; }).join("")}</tbody></table>` : ""}
       ${f.watch ? `<p><b>Watcher (${esc(f.watch.model)}):</b> ${esc(f.watch.pick)}: ${esc(f.watch.why)}</p>` : ""}
       <ul class="did">${(f.log || []).map(x => `<li>${esc(x)}</li>`).join("")}</ul></details>`).join("")
-      : `<p class="muted">No scheduled runs yet.</p>`;
+      : `<p class="muted">No plan runs yet.</p>`;
   };
-  await load().catch(err => $("#schrows").innerHTML = `<tr><td colspan="6" class="err">${esc(err.message)}</td></tr>`);
+  await load().catch(err => $("#plrows").innerHTML = `<tr><td colspan="5" class="err">${esc(err.message)}</td></tr>`);
   timer = setInterval(() => load().catch(() => {}), 5000);
 }
 

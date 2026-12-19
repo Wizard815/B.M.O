@@ -111,35 +111,32 @@ func TestLab_TodoHelperKeepsOnlyLinesThatParse(t *testing.T) {
 	}
 }
 
-func TestLab_ScheduleChecksAndTimes(t *testing.T) {
+func TestLab_PlanChecks(t *testing.T) {
 	m, _, _ := setup(t, Config{})
-	bad := []Schedule{
-		{Name: "two whens", Every: "6h", Daily: "03:00"},
-		{Name: "none"},
-		{Name: "too often", Every: "1m"},
-		{Name: "upload", Build: "upload:0123456789abcdef", Every: "6h"},
-		{Name: "push without repo", OnPush: true},
-		{Name: "bad level", Every: "6h", Tests: []PlaytestRequest{{Level: "hack"}}},
-		{Name: "half window", Every: "6h", From: "01:00"},
+	bad := []Plan{
+		{Name: "upload", Build: "upload:0123456789abcdef"},
+		{Name: "bad level", Tests: []PlaytestRequest{{Level: "hack"}}},
+		{Name: "bad ref", Ref: "--upload-pack=x"},
+		{Name: "too many", Tests: make([]PlaytestRequest, 7)},
+		{Name: "build todo", Build: "https://example.com/game.zip", Tests: []PlaytestRequest{{Level: "todo", Todo: "click Start"}}},
 	}
-	for _, s := range bad {
-		if _, err := m.SaveSchedule(s); err == nil {
-			t.Fatalf("%s: should be refused", s.Name)
+	for _, p := range bad {
+		if _, err := m.SavePlan(p); err == nil {
+			t.Fatalf("%s: should be refused", p.Name)
 		}
 	}
-	s, err := m.SaveSchedule(Schedule{Name: "nightly", Daily: "03:00", From: "22:00", To: "06:00", Enabled: true})
+	p, err := m.SavePlan(Plan{Name: "demo"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s.Retries != 1 || len(s.Tests) != 1 || s.Tests[0].Level != "basic" {
-		t.Fatalf("defaults: %+v", s)
+	if p.Retries != 1 || len(p.Tests) != 1 || p.Tests[0].Level != "basic" {
+		t.Fatalf("defaults: %+v", p)
 	}
-	at := time.Date(2026, 12, 18, 12, 0, 0, 0, time.Local)
-	if n := s.next(at); n.Day() != 19 || n.Hour() != 3 {
-		t.Fatalf("next daily: %v", n)
+	if _, err := m.SavePlan(Plan{Name: "Demo"}); err == nil {
+		t.Fatal("two plans with one name")
 	}
-	if !s.inWindow(time.Date(2026, 12, 18, 23, 0, 0, 0, time.Local)) || !s.inWindow(time.Date(2026, 12, 18, 2, 0, 0, 0, time.Local)) || s.inWindow(at) {
-		t.Fatal("window over midnight")
+	if _, err := m.RunPlan("demo", RunOptions{Ref: "a b"}); err == nil {
+		t.Fatal("a ref with a space should be refused")
 	}
 	for e, want := range map[string]bool{"": false, "the game keeps closing; stopped the playtest": false, "the game didn't start: x": false,
 		"the bot couldn't look at the game: timeout": true, "the model server didn't answer": true} {
@@ -149,22 +146,54 @@ func TestLab_ScheduleChecksAndTimes(t *testing.T) {
 	}
 }
 
-func TestLab_ScheduleWaitsWhileTheServerIsBusy(t *testing.T) {
+// waitPlanRun waits until the plan run is over.
+func waitPlanRun(t *testing.T, m *Manager, id string) PlanRun {
+	t.Helper()
+	for i := 0; i < 300; i++ {
+		if f, ok := m.PlanRunOf(id); ok && f.Result != "queued" && f.Result != "running" {
+			return f
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	f, _ := m.PlanRunOf(id)
+	t.Fatalf("plan run didn't finish: %+v", f)
+	return f
+}
+
+func TestLab_PlanRunWaitsWhileTheServerIsBusy(t *testing.T) {
+	old := planBusyWait
+	planBusyWait = 20 * time.Millisecond
+	defer func() { planBusyWait = old }()
 	m, _, _ := setup(t, Config{BusyLoad: 0.8})
-	m.load = func() (float64, bool) { return 0.95, true }
-	s, err := m.SaveSchedule(Schedule{Name: "often", Every: "1h", Enabled: true})
+	var mu sync.Mutex
+	load := 0.95
+	m.load = func() (float64, bool) { mu.Lock(); defer mu.Unlock(); return load, true }
+	if _, err := m.SavePlan(Plan{Name: "quick", Tests: []PlaytestRequest{{Level: "basic", Seconds: 3}}}); err != nil {
+		t.Fatal(err)
+	}
+	go m.RunPlans(t.Context())
+	f, err := m.RunPlan("quick", RunOptions{By: "ci"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	m.setSchedule(s.ID, func(x *Schedule) { x.NextAt = time.Now().Add(-time.Minute) })
-	m.scheduleTick(t.Context(), time.Now())
-	got := m.Schedules()[0]
-	if !strings.Contains(got.Waiting, "busy") || len(m.ActiveIDs()) != 0 || len(m.Fires(10)) != 0 {
+	time.Sleep(150 * time.Millisecond)
+	got, _ := m.PlanRunOf(f.ID)
+	if !strings.Contains(got.Waiting, "busy") || len(got.Runs) != 0 || len(m.ActiveIDs()) != 0 {
 		t.Fatalf("should wait: %+v", got)
+	}
+	mu.Lock()
+	load = 0.1
+	mu.Unlock()
+	got = waitPlanRun(t, m, f.ID)
+	if got.Result != "found" || got.By != "ci" || len(got.Runs) != 1 || got.Waiting != "" {
+		t.Fatalf("after waiting: %+v", got)
+	}
+	if p, _ := m.plan("quick"); p.Last != "found" || p.LastAt.IsZero() {
+		t.Fatalf("plan's last result: %+v", p)
 	}
 }
 
-func TestLab_ScheduleRunsTestsAndTheWatcherPicksFromTheList(t *testing.T) {
+func TestLab_PlanRunsTestsAndTheWatcherQueuesOneFollowUp(t *testing.T) {
 	var mu sync.Mutex
 	picks := []string{`{"pick":"rerun","why":"the Shop note looks new"}`}
 	srv, asked := fakeChat(t, func(model, system, text string) string {
@@ -174,56 +203,48 @@ func TestLab_ScheduleRunsTestsAndTheWatcherPicksFromTheList(t *testing.T) {
 			if !strings.Contains(text, "Offered: done, rerun, more_rounds, advanced, todo") {
 				return `{"pick":"done","why":"bad offer list"}`
 			}
-			p := picks[0]
-			if len(picks) > 1 {
-				picks = picks[1:]
-			}
-			return p
+			return picks[0]
 		}
 		return `{"summary":"ok"}`
 	})
 	m, _, _ := setup(t, Config{ModelURL: srv.URL + "/v1", WatchModel: "watcher"})
-	s, err := m.SaveSchedule(Schedule{Name: "demo", Every: "6h", Enabled: true, Watch: true,
-		Tests: []PlaytestRequest{{Level: "basic", Seconds: 3}, {Level: "todo", Todo: "click Start\nclick Nope"}}})
+	if _, err := m.SavePlan(Plan{Name: "demo", Watch: true,
+		Tests: []PlaytestRequest{{Level: "basic", Seconds: 3}, {Level: "todo", Todo: "click Start\nclick Nope"}}}); err != nil {
+		t.Fatal(err)
+	}
+	go m.RunPlans(t.Context())
+	f, err := m.RunPlan("demo", RunOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	m.setSchedule(s.ID, func(x *Schedule) { x.NextAt = time.Now().Add(-time.Minute) })
-	m.scheduleTick(t.Context(), time.Now())
-	fires := m.Fires(10)
-	if len(fires) != 2 {
-		t.Fatalf("want the fire and one follow-up, got %d: %+v", len(fires), fires)
-	}
-	follow, first := fires[0], fires[1]
-	if first.Result != "found" || len(first.Tests) != 2 || first.Watch == nil || first.Watch.Pick != "rerun" {
+	first := waitPlanRun(t, m, f.ID)
+	if first.Result != "found" || len(first.Tests) != 2 || first.Watch == nil || first.Watch.Pick != "rerun" || first.FollowUp == "" {
 		t.Fatalf("first: %+v", first)
 	}
 	if steps := strings.Join(first.Tests[1].Steps, "|"); !strings.Contains(steps, "click Start") {
 		t.Fatalf("to-do checklist missing: %+v", first.Tests[1])
 	}
-	if follow.Why != "follow-up: rerun" || follow.Watch != nil {
+	follow := waitPlanRun(t, m, first.FollowUp)
+	if follow.Why != "follow-up: rerun" || follow.Watch != nil || follow.By != "watcher" || len(follow.Tests) != 2 {
 		t.Fatalf("follow-up (one at most, no watch of its own): %+v", follow)
 	}
 	if n := len(*asked); n != 1 {
-		t.Fatalf("the watcher should be asked once per fire chain, asked %d", n)
+		t.Fatalf("the watcher should be asked once per chain, asked %d", n)
 	}
-	if got := m.Schedules()[0]; got.LastAt.IsZero() || !got.NextAt.After(time.Now().Add(5*time.Hour)) {
-		t.Fatalf("schedule times: %+v", got)
+	for i := 0; i < 100 && len(m.ActiveIDs()) > 0; i++ {
+		time.Sleep(20 * time.Millisecond)
 	}
 	if len(m.ActiveIDs()) != 0 {
-		t.Fatal("scheduled runs must be stopped afterwards")
+		t.Fatal("plan runs must stop their runs afterwards")
 	}
 
 	// A pick off the list is done.
 	mu.Lock()
 	picks = []string{`{"pick":"rm -rf","why":"chaos"}`}
 	mu.Unlock()
-	if err := m.FireNow(s.ID); err != nil {
-		t.Fatal(err)
-	}
-	m.scheduleTick(t.Context(), time.Now())
-	f := m.Fires(1)[0]
-	if f.Why != "by hand" || f.Watch == nil || f.Watch.Pick != "done" || !strings.Contains(f.Watch.Why, "isn't on the list") {
-		t.Fatalf("off-list pick: %+v", f)
+	f, _ = m.RunPlan("demo", RunOptions{})
+	got := waitPlanRun(t, m, f.ID)
+	if got.Watch == nil || got.Watch.Pick != "done" || !strings.Contains(got.Watch.Why, "isn't on the list") || got.FollowUp != "" {
+		t.Fatalf("off-list pick: %+v", got)
 	}
 }

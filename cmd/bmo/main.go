@@ -105,6 +105,7 @@ func main() {
 		RepoHosts:        list("BMO_REPO_HOSTS"),
 		GitToken:         env("BMO_GIT_TOKEN", ""),
 		GitHosts:         list("BMO_GIT_TOKEN_HOSTS"),
+		ForgeURL:         env("BMO_FORGE_URL", ""),
 		Keep:             envInt("BMO_KEEP_RUNS", 200),
 		MaxCPUs:          envFloat("BMO_RUN_MAX_CPUS", 4),
 		MaxMemoryMB:      int64(envInt("BMO_RUN_MAX_MEMORY_MB", 8192)),
@@ -152,7 +153,7 @@ func main() {
 	rcancel()
 	schedCtx, schedStop := context.WithCancel(context.Background())
 	defer schedStop()
-	go m.RunSchedules(schedCtx)
+	go m.RunPlans(schedCtx)
 	web := &lab.Web{M: m, MCP: &lab.MCPServer{M: m, PublicURL: cfg.PublicURL}, Cfg: cfg}
 	srv := &http.Server{Addr: cfg.Addr, Handler: web.Handler(), ReadHeaderTimeout: 10 * time.Second}
 

@@ -106,7 +106,7 @@ func (w *Web) Handler() http.Handler {
 			"runner_image": w.Cfg.RunnerImage, "godot": w.Cfg.GodotLabel, "max_runs": w.Cfg.MaxRuns,
 			"active": len(w.M.ActiveIDs()), "gpu": w.Cfg.GPU, "max_life": w.Cfg.MaxLife.String(), "idle_life": w.Cfg.IdleLife.String(),
 			"mcp_url": strings.TrimRight(w.Cfg.PublicURL, "/") + "/mcp", "tools": len(AgentTools(w.M.RuntimeTools())),
-			"profiles": w.M.Profiles(), "budget": w.M.Budget(), "watch_model": w.M.cfg.WatchModel, "report_model": w.M.cfg.ReportModel,
+			"profiles": w.M.Profiles(), "budget": w.M.Budget(), "watch_model": w.M.cfg.WatchModel, "report_model": w.M.cfg.ReportModel, "repo_sources": w.M.RepoSources(),
 		})
 	}))
 	mux.HandleFunc("GET /api/runs", w.need("read", func(rw http.ResponseWriter, r *http.Request) {
@@ -382,40 +382,83 @@ func (w *Web) Handler() http.Handler {
 		}
 		writeJSON(rw, res)
 	}))
-	mux.HandleFunc("GET /api/schedules", w.need("read", func(rw http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /api/repos", w.need("full", func(rw http.ResponseWriter, r *http.Request) {
+		list, err := w.M.Repos(r.Context(), clip(r.URL.Query().Get("q"), 100))
+		if err != nil {
+			http.Error(rw, err.Error(), 502)
+			return
+		}
+		if list == nil {
+			list = []RepoInfo{}
+		}
+		writeJSON(rw, map[string]any{"repos": list, "sources": w.M.RepoSources()})
+	}))
+	mux.HandleFunc("GET /api/repos/branches", w.need("full", func(rw http.ResponseWriter, r *http.Request) {
+		list, err := w.M.Branches(r.Context(), r.URL.Query().Get("repo"))
+		if err != nil {
+			http.Error(rw, err.Error(), 400)
+			return
+		}
+		writeJSON(rw, map[string]any{"branches": list})
+	}))
+	mux.HandleFunc("GET /api/repos/files", w.need("full", func(rw http.ResponseWriter, r *http.Request) {
+		f, err := w.M.Files(r.Context(), r.URL.Query().Get("repo"), r.URL.Query().Get("ref"))
+		if err != nil {
+			http.Error(rw, err.Error(), 400)
+			return
+		}
+		writeJSON(rw, f)
+	}))
+	mux.HandleFunc("GET /api/plans", w.need("read", func(rw http.ResponseWriter, r *http.Request) {
 		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 		if limit <= 0 || limit > 300 {
 			limit = 100
 		}
-		writeJSON(rw, map[string]any{"schedules": w.M.Schedules(), "fires": w.M.Fires(limit), "watch_choices": WatchChoices,
-			"busy": w.M.busyWhy(), "now": time.Now(), "watch_model": w.M.cfg.WatchModel, "report_model": w.M.cfg.ReportModel, "helper_model": w.M.cfg.HelperModel})
+		writeJSON(rw, map[string]any{"plans": w.M.Plans(), "runs": w.M.PlanRuns(limit), "watch_choices": WatchChoices,
+			"busy": w.M.busyWhy(), "watch_model": w.M.cfg.WatchModel, "report_model": w.M.cfg.ReportModel, "helper_model": w.M.cfg.HelperModel})
 	}))
-	mux.HandleFunc("POST /api/schedules", w.need("full", func(rw http.ResponseWriter, r *http.Request) {
-		var in Schedule
+	mux.HandleFunc("POST /api/plans", w.need("full", func(rw http.ResponseWriter, r *http.Request) {
+		var in Plan
 		if err := json.NewDecoder(http.MaxBytesReader(rw, r.Body, 1<<18)).Decode(&in); err != nil {
 			http.Error(rw, "bad request: "+err.Error(), 400)
 			return
 		}
-		out, err := w.M.SaveSchedule(in)
+		out, err := w.M.SavePlan(in)
 		if err != nil {
 			http.Error(rw, err.Error(), 400)
 			return
 		}
 		writeJSON(rw, out)
 	}))
-	mux.HandleFunc("DELETE /api/schedules/{id}", w.need("full", func(rw http.ResponseWriter, r *http.Request) {
-		if !w.M.DeleteSchedule(r.PathValue("id")) {
+	mux.HandleFunc("DELETE /api/plans/{id}", w.need("full", func(rw http.ResponseWriter, r *http.Request) {
+		if !w.M.DeletePlan(r.PathValue("id")) {
 			http.NotFound(rw, r)
 			return
 		}
 		writeJSON(rw, map[string]any{"deleted": true})
 	}))
-	mux.HandleFunc("POST /api/schedules/{id}/run", w.need("full", func(rw http.ResponseWriter, r *http.Request) {
-		if err := w.M.FireNow(r.PathValue("id")); err != nil {
-			http.Error(rw, err.Error(), 404)
+	mux.HandleFunc("POST /api/plans/{id}/run", w.need("full", func(rw http.ResponseWriter, r *http.Request) {
+		var o RunOptions
+		if r.ContentLength != 0 {
+			if err := json.NewDecoder(http.MaxBytesReader(rw, r.Body, 1<<14)).Decode(&o); err != nil {
+				http.Error(rw, "bad request: "+err.Error(), 400)
+				return
+			}
+		}
+		f, err := w.M.RunPlan(r.PathValue("id"), o)
+		if err != nil {
+			http.Error(rw, err.Error(), 400)
 			return
 		}
-		writeJSON(rw, map[string]any{"queued": true})
+		writeJSON(rw, f)
+	}))
+	mux.HandleFunc("GET /api/plan-runs/{id}", w.need("read", func(rw http.ResponseWriter, r *http.Request) {
+		f, ok := w.M.PlanRunOf(r.PathValue("id"))
+		if !ok {
+			http.NotFound(rw, r)
+			return
+		}
+		writeJSON(rw, f)
 	}))
 	mux.HandleFunc("POST /api/todo.gd", w.need("full", func(rw http.ResponseWriter, r *http.Request) {
 		var in struct {

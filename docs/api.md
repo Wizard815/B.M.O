@@ -24,7 +24,8 @@ routes; changing anything needs `BMO_TOKEN`.
 | `POST /api/todo.gd` | `{"todo","name"}`: a to-do list as a game test file for `bmo/tests/` |
 | `POST /api/runs/{id}/notes/{n}/verify` | Mark an agent's note as seen by a person |
 | `DELETE /api/runs/{id}/notes/{n}` | Remove a note |
-| `GET /api/schedules`, `POST /api/schedules`, `DELETE /api/schedules/{id}`, `POST /api/schedules/{id}/run` | Schedules and their runs ([schedules.md](schedules.md)) |
+| `GET /api/plans`, `POST /api/plans`, `DELETE /api/plans/{id}`, `POST /api/plans/{name or id}/run`, `GET /api/plan-runs/{id}` | Test plans and plan runs ([plans.md](plans.md)) |
+| `GET /api/repos`, `/api/repos/branches`, `/api/repos/files` | Repo, branch, folder and build pick lists (full token) |
 | `POST /api/runs/{id}/todo-help` | The to-do helper: `{"goal","todo"}` → lines that parse, dropped lines, warnings |
 | `GET /api/runs/{id}/videos/{n}` | A playtest's video (read token works) |
 | `POST /api/runs/{id}/playtest` | Start a playtest: `{"level":"basic|todo|advanced|vision","seconds","rounds","preset","todo","script","player","scene","keep_game","seed","model","goal","mode","game","no_report"}` ([playtest.md](playtest.md)) |

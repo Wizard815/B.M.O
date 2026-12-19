@@ -61,6 +61,7 @@ type Config struct {
 	RepoHosts         []string // allowed git hosts; empty = any https host
 	GitToken          string
 	GitHosts          []string // hosts GitToken is sent to
+	ForgeURL          string   // Forgejo, for the repo pick lists (e.g. http://Forgejo:3000)
 	Keep              int      // finished runs kept on disk with screenshots
 	MaxCPUs           float64  // most CPUs one run may ask for
 	MaxMemoryMB       int64    // most memory one run may ask for
@@ -104,7 +105,7 @@ type Config struct {
 	ReportModel string
 	// HelperModel suggests to-do lists from what B.M.O sees (default ReportModel).
 	HelperModel string
-	// WatchModel picks the next test after a scheduled run, from a fixed
+	// WatchModel picks the next test after a plan run, from a fixed
 	// list (default ReportModel; "" = code rules only).
 	WatchModel string
 
@@ -231,8 +232,8 @@ type Manager struct {
 	host   Host
 	client *http.Client
 
-	schedMu   sync.Mutex    // schedules and fires in the store
-	schedPoke chan struct{} // wakes the scheduler
+	schedMu   sync.Mutex   // plans and plan runs in the store
+	schedPoke chan PlanRun // the plan run queue
 
 	mu     sync.Mutex
 	active map[string]*live
@@ -272,7 +273,7 @@ func NewManager(cfg Config, db *store.Store, dk Docker) *Manager {
 	} else {
 		host = newDockerHost(cfg, dk)
 	}
-	m := &Manager{cfg: cfg, db: db, host: host, active: map[string]*live{}, client: &http.Client{Timeout: 150 * time.Second}, load: hostLoad, schedPoke: make(chan struct{}, 1)}
+	m := &Manager{cfg: cfg, db: db, host: host, active: map[string]*live{}, client: &http.Client{Timeout: 150 * time.Second}, load: hostLoad, schedPoke: make(chan PlanRun, 50)}
 	m.tools = defaultTools()
 	var saved []mcp.Tool
 	if ok, _ := db.GetKV("runtime_tools", &saved); ok && len(saved) > 0 {

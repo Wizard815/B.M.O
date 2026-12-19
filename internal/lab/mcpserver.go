@@ -458,8 +458,17 @@ func (s *MCPServer) call(ctx context.Context, ss *session, name string, rawArgs 
 			return errResult("%v", err)
 		}
 		return textResult(res)
-	case "bmo_schedules":
-		return textResult(map[string]any{"schedules": s.M.Schedules(), "fires": s.M.Fires(20)})
+	case "bmo_plans":
+		return textResult(map[string]any{"plans": s.M.Plans(), "runs": s.M.PlanRuns(20)})
+	case "bmo_run_plan":
+		var plan, ref string
+		_ = json.Unmarshal(args["plan"], &plan)
+		_ = json.Unmarshal(args["ref"], &ref)
+		f, err := s.M.RunPlan(plan, RunOptions{Ref: ref, By: "agent"})
+		if err != nil {
+			return errResult("%v", err)
+		}
+		return textResult(map[string]any{"plan_run": f.ID, "state": f.Result, "next": "It starts when the server is free. bmo_plans shows the result."})
 	case "bmo_todo_help":
 		id, err := s.runFor(ss, args)
 		if err != nil {

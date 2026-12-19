@@ -204,9 +204,18 @@ func LabTools() []mcp.Tool {
 			InputSchema: obj(map[string]any{"run_id": runIDProp}),
 		},
 		{
-			Name:        "bmo_schedules",
-			Description: "The lab's schedules (games tested on a timer or after each push) and their latest scheduled runs: results, to-do checklists, new notes, videos and what the watcher did (reruns, follow-ups). Schedules are made on the dashboard or with POST /api/schedules.",
+			Name:        "bmo_plans",
+			Description: "The lab's test plans (a game plus the playtests to run on it, saved by name) and their latest plan runs: results, to-do checklists, new notes, blockers, videos and what the watcher did (reruns, follow-ups).",
 			InputSchema: obj(map[string]any{}),
+		},
+		{
+			Name: "bmo_run_plan",
+			Description: "Run a saved test plan by name or id. It waits in B.M.O's queue until the server is free, then starts a fresh run with the plan's playtests. Returns the plan run id; check it with bmo_plans. " +
+				"Pass ref to test a branch or the commit you just pushed.",
+			InputSchema: obj(map[string]any{
+				"plan": str("The plan's name or id."),
+				"ref":  str("Branch, tag or commit to test instead of the plan's (optional)."),
+			}, "plan"),
 		},
 		{
 			Name: "bmo_todo_help",

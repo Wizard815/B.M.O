@@ -78,7 +78,7 @@ with no repo to try the demo game. Then connect an agent: see
 - [docs/setup.md](docs/setup.md): install, update, Godot versions, what goes wrong
 - [docs/tests-guide.md](docs/tests-guide.md): the five playtest levels on one page, with a template for each
 - [docs/playtest.md](docs/playtest.md): playtests (button masher, to-do list, advanced checks, an agent) and playtester feedback
-- [docs/schedules.md](docs/schedules.md): schedules, the watcher, write-ups for every level, the to-do helper, videos
+- [docs/plans.md](docs/plans.md): test plans (run by button, agent or Forgejo runner), repo pick lists, the watcher, write-ups for every level, the to-do helper, videos
 - [docs/vision.md](docs/vision.md): a game-playing model (Lumine2) plays by sight in lockstep; Argos and official-server setups
 - [docs/dotnet.md](docs/dotnet.md): C# games (the .NET runner)
 - [docs/builds.md](docs/builds.md): any engine: exported Linux builds from Unity, Unreal or Godot

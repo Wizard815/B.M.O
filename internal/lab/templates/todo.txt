@@ -1,0 +1,31 @@
+# B.M.O to-do list template (level 2). One exact action a line.
+# "#" lines are comments. Use "Look at the game" on the dashboard to see the
+# real button names, input actions and values first.
+#
+# Steps:
+#   click <button text or name>      press <key or action>
+#   hold <key or action> <seconds>   wait <seconds>
+#   type <text>                      click at <x> <y>
+#   see <text on screen>             check <node>:<property> <op> <value>
+#   mash <seconds>                   shot
+#
+# A plain-English goal ("kill the goblin") is for level 4 or 5. Here you
+# spell it out: walk to it, attack, check it died.
+
+# 1. Start a new game
+click Start
+wait 1
+see Level 1
+check Player:health == 100
+
+# 2. Walk to the first enemy and hit it (change to your game's actions)
+hold move_right 2
+press attack
+press attack
+press attack
+check Goblin:health <= 0
+
+# 3. Didn't lose health for no reason, and didn't freeze
+check Player:health > 0
+mash 5
+shot

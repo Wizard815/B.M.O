@@ -58,7 +58,7 @@ func (h *dockerHost) Auth(http.Header) {}
 
 func (h *dockerHost) Place(ctx context.Context, r store.Run, src string, env []string, made, phase func(string)) (Placed, error) {
 	spec := docker.Spec{
-		Name: "bmo-run-" + r.ID, Image: h.cfg.RunnerImage, Env: env,
+		Name: "bmo-run-" + r.ID, Image: h.cfg.imageFor(r), Env: env,
 		Labels: map[string]string{"bmo.run": r.ID}, Ports: []string{"7070/tcp", "6080/tcp"},
 		BindIP: h.cfg.BindIP, MemoryMB: r.MemoryMB, CPUs: r.CPUs, PidsMax: 2048, GPU: r.GPU, Network: h.cfg.Network,
 		// Runs give way: lower CPU weight than other containers, and the
@@ -67,7 +67,7 @@ func (h *dockerHost) Place(ctx context.Context, r store.Run, src string, env []s
 	}
 	id, err := h.dk.Create(ctx, spec)
 	if err != nil {
-		return Placed{}, fmt.Errorf("create run container from %s: %w", h.cfg.RunnerImage, err)
+		return Placed{}, fmt.Errorf("create run container from %s: %w", h.cfg.imageFor(r), err)
 	}
 	made(id)
 	if src != "" {

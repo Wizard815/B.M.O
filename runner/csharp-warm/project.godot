@@ -1,0 +1,9 @@
+; Built once while making the .NET runner image, to fill the NuGet cache.
+config_version=5
+
+[application]
+config/name="BmoWarm"
+config/features=PackedStringArray("4.5", "C#")
+
+[dotnet]
+project/assembly_name="BmoWarm"

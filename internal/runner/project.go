@@ -128,3 +128,15 @@ func CapFPS(projectDir, fps string) error {
 	}
 	return os.WriteFile(pg, []byte(SetINI(string(raw), "application", "run/max_fps", strconv.Itoa(n))), 0o644)
 }
+
+// UsesCSharp says whether the project is a C# (Godot .NET) project: a
+// .csproj or .sln next to project.godot, or a [dotnet] section in it.
+func UsesCSharp(projectDir string) bool {
+	for _, pat := range []string{"*.csproj", "*.sln", "*.slnx"} {
+		if m, _ := filepath.Glob(filepath.Join(projectDir, pat)); len(m) > 0 {
+			return true
+		}
+	}
+	b, err := os.ReadFile(filepath.Join(projectDir, "project.godot"))
+	return err == nil && strings.Contains(string(b), "\n[dotnet]")
+}

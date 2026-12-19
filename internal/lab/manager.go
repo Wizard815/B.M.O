@@ -31,6 +31,7 @@ import (
 
 	"github.com/wizard815/bmo/internal/docker"
 	"github.com/wizard815/bmo/internal/mcp"
+	"github.com/wizard815/bmo/internal/runner"
 	"github.com/wizard815/bmo/internal/store"
 )
 
@@ -48,18 +49,22 @@ type Config struct {
 	Network     string
 	RunnerImage string
 	GodotLabel  string
-	MaxRuns     int
-	MaxLife     time.Duration
-	IdleLife    time.Duration
-	MemoryMB    int64
-	CPUs        float64
-	GPU         bool     // allow gpu: "nvidia" runs
-	RepoHosts   []string // allowed git hosts; empty = any https host
-	GitToken    string
-	GitHosts    []string // hosts GitToken is sent to
-	Keep        int      // finished runs kept on disk with screenshots
-	MaxCPUs     float64  // most CPUs one run may ask for
-	MaxMemoryMB int64    // most memory one run may ask for
+	// RunnerImageDotnet runs C# (Godot .NET) games; "" = C# games refused.
+	RunnerImageDotnet string
+	BuildMaxMB        int64 // largest build archive taken (download or upload); 0 = 4096
+	MaxRuns           int
+	MaxLife           time.Duration
+	IdleLife          time.Duration
+	MemoryMB          int64
+	CPUs              float64
+	GPU               bool     // allow gpu: "nvidia" runs
+	RepoHosts         []string // allowed git hosts; empty = any https host
+	GitToken          string
+	GitHosts          []string // hosts GitToken is sent to
+	ForgeURL          string   // Forgejo, for the repo pick lists (e.g. http://Forgejo:3000)
+	Keep              int      // finished runs kept on disk with screenshots
+	MaxCPUs           float64  // most CPUs one run may ask for
+	MaxMemoryMB       int64    // most memory one run may ask for
 
 	// Keeping runs from slowing the rest of the server.
 	TotalCPUs     float64 // CPU cores all live runs may share; 0 = no budget
@@ -73,6 +78,48 @@ type Config struct {
 	WorkshopKey  string
 	WorkshopGPU  string // Workshop's GPU kind for gpu: "nvidia" runs (e.g. p4); "" = no GPU runs
 	MaxProjectMB int64  // biggest packed project sent to Workshop
+
+	// Playtests.
+	DieFast time.Duration // a death sooner than this after spawning is noted as too hard
+	// ChallengePass: a challenge made in fewer of its tries than this (after
+	// 5 tries) is noted as too hard; 0 = 0.3.
+	ChallengePass float64
+
+	// The vision playtester: a game-playing model (Lumine2) reached over
+	// an OpenAI-compatible API, Argos by default. Off when VisionURL is "".
+	VisionURL        string   // e.g. http://argos:8080/v1
+	VisionKey        string   // sent as a bearer token to VisionURL only
+	VisionServer     string   // argos (B.M.O keeps the frame history) or lumine (the official server keeps it)
+	VisionModels     []string // offered first in the model picker; the first is the default
+	VisionWidth      int      // frame width sent to the model (default 640)
+	VisionHistory    int      // frames of history sent each step on an argos server (default 8)
+	VisionMaxMinutes int      // wall-clock limit for one vision playtest (default 30)
+
+	// Chat models, on ModelURL (Argos's /v1; defaults to VisionURL and its
+	// key). They only write text B.M.O reads as data: notes of a listed
+	// kind, to-do lines that must parse, a pick from a fixed list.
+	ModelURL string
+	ModelKey string
+	// ReportModel writes up every playtest (levels 1, 2, 3 and 5)
+	// afterwards; "" = no write-ups.
+	ReportModel string
+	// HelperModel suggests to-do lists from what B.M.O sees (default ReportModel).
+	HelperModel string
+	// WatchModel picks the next test after a plan run, from a fixed
+	// list (default ReportModel; "" = code rules only).
+	WatchModel string
+
+	// Video: the runner records each playtest (ffmpeg) at RecordFPS.
+	Record    bool
+	RecordFPS int // default 8
+}
+
+// chatURL is where chat models are asked, and its key.
+func (c Config) chatURL() (string, string) {
+	if c.ModelURL != "" {
+		return c.ModelURL, c.ModelKey
+	}
+	return c.VisionURL, c.VisionKey
 }
 
 // UseWorkshop says whether runs go to Workshop.
@@ -165,6 +212,17 @@ type StartRequest struct {
 	CPUs     float64 `json:"cpus"`
 	MemoryMB int64   `json:"memory_mb"`
 	FPSCap   int     `json:"fps_cap"`
+
+	// An exported Linux game from any engine instead of a Godot project:
+	// a link to a .zip or .tar.gz, an upload ("upload:<id>"), or "repo" when
+	// the repo holds the export. Exe picks the program; Args are added to
+	// its command line (docs/builds.md).
+	Build string   `json:"build"`
+	Exe   string   `json:"exe"`
+	Args  []string `json:"args"`
+
+	// Playtest to run as soon as the run is ready, e.g. {"level":"advanced"}.
+	Playtest *PlaytestRequest `json:"playtest,omitempty"`
 }
 
 // Manager owns the runs.
@@ -174,8 +232,12 @@ type Manager struct {
 	host   Host
 	client *http.Client
 
+	schedMu   sync.Mutex   // plans and plan runs in the store
+	schedPoke chan PlanRun // the plan run queue
+
 	mu     sync.Mutex
 	active map[string]*live
+	tests  map[string]*PlaytestStatus // latest playtest per run
 	tools  []mcp.Tool
 
 	load func() (perCore float64, ok bool) // the server's 1-minute load per core
@@ -189,6 +251,17 @@ type live struct {
 	pullMu  sync.Mutex // one pull at a time: the watcher and Stop both pull
 	logNext int64
 	perfNxt int64
+
+	spawned map[string]time.Time // when each character last spawned (game events), under Manager.mu
+	goalAt  time.Time            // when the game last reported reaching a goal without a win, under Manager.mu
+	wonAt   time.Time            // when the game last reported a win, under Manager.mu
+	onReady *PlaytestRequest     // playtest to start once the run is ready
+
+	lockstep   bool                  // a vision playtest is pausing the game, under Manager.mu
+	challenges map[string]*Challenge // the game's try/done/fail counts, under Manager.mu
+
+	build, exe string // build runs: where the build comes from, its program
+	args       []string
 }
 
 // NewManager makes a manager. Runs go to Workshop when cfg.WorkshopURL is
@@ -200,7 +273,7 @@ func NewManager(cfg Config, db *store.Store, dk Docker) *Manager {
 	} else {
 		host = newDockerHost(cfg, dk)
 	}
-	m := &Manager{cfg: cfg, db: db, host: host, active: map[string]*live{}, client: &http.Client{Timeout: 150 * time.Second}, load: hostLoad}
+	m := &Manager{cfg: cfg, db: db, host: host, active: map[string]*live{}, client: &http.Client{Timeout: 150 * time.Second}, load: hostLoad, schedPoke: make(chan PlanRun, 50)}
 	m.tools = defaultTools()
 	var saved []mcp.Tool
 	if ok, _ := db.GetKV("runtime_tools", &saved); ok && len(saved) > 0 {
@@ -264,6 +337,9 @@ func (m *Manager) Start(req StartRequest) (store.Run, error) {
 	if err := m.CheckRepo(req.Repo); err != nil {
 		return store.Run{}, err
 	}
+	if err := m.checkBuild(req); err != nil {
+		return store.Run{}, err
+	}
 	if req.GPU != "" && req.GPU != "nvidia" {
 		return store.Run{}, fmt.Errorf("gpu must be empty (CPU rendering) or \"nvidia\"")
 	}
@@ -279,6 +355,11 @@ func (m *Manager) Start(req StartRequest) (store.Run, error) {
 	profile, cpus, memMB, err := m.Hardware(req.Profile, req.CPUs, req.MemoryMB)
 	if err != nil {
 		return store.Run{}, err
+	}
+	if req.Playtest != nil {
+		if _, err := checkPlaytest(req.Playtest); err != nil {
+			return store.Run{}, err
+		}
 	}
 	fps := req.FPSCap
 	if fps < -1 || fps > 1000 {
@@ -316,10 +397,16 @@ func (m *Manager) Start(req StartRequest) (store.Run, error) {
 		Godot: m.cfg.GodotLabel, Status: "queued", Created: time.Now(), LastUsed: time.Now(),
 		Profile: profile, CPUs: cpus, MemoryMB: memMB, FPSCap: fps,
 	}
+	if req.Build != "" {
+		r.Godot = buildMark
+		if req.Build != "repo" && !uploadID.MatchString(req.Build) {
+			r.Repo = req.Build
+		}
+	}
 	if r.Label == "" {
 		r.Label = labelFor(req)
 	}
-	l := &live{cancel: cancel, cpus: cpus, memMB: memMB}
+	l := &live{cancel: cancel, cpus: cpus, memMB: memMB, onReady: req.Playtest, build: req.Build, exe: req.Exe, args: req.Args}
 	m.active[r.ID] = l
 	m.mu.Unlock()
 	if err := m.db.PutRun(r); err != nil {
@@ -375,6 +462,17 @@ func hostLoad() (float64, bool) {
 }
 
 func labelFor(req StartRequest) string {
+	if uploadID.MatchString(req.Build) {
+		return "uploaded build"
+	}
+	if req.Build != "" && req.Build != "repo" {
+		u, _ := url.Parse(req.Build)
+		name := filepath.Base(u.Path)
+		if e := archiveExt(name); e != "" {
+			name = name[:len(name)-len(e)]
+		}
+		return name + " (build)"
+	}
 	if req.Repo == "" {
 		return "demo game"
 	}
@@ -415,18 +513,56 @@ func (m *Manager) launch(ctx context.Context, r store.Run, l *live) {
 	m.update(r.ID, func(x *store.Run) { x.Status, x.Phase, x.Started = "starting", "creating", time.Now() })
 	_ = os.MkdirAll(filepath.Join(m.runDir(r.ID), "shots"), 0o755)
 
-	var src string
-	if r.Repo != "" {
+	var src, cleanup string
+	switch {
+	case isBuild(r):
+		m.update(r.ID, func(x *store.Run) { x.Phase = "getting the build" })
+		cleanup = filepath.Join(m.runDir(r.ID), "src")
+		src = cleanup
+		var err error
+		if l.build == "repo" {
+			err = m.clone(ctx, r.Repo, r.Ref, src)
+			if err == nil && r.Path != "" {
+				src = filepath.Join(src, filepath.Clean("/"+r.Path))
+			}
+		} else {
+			err = m.fetchBuild(ctx, l.build, src)
+		}
+		if err != nil {
+			_ = os.RemoveAll(cleanup)
+			fail(err)
+			return
+		}
+		src = buildRoot(src)
+	case r.Repo != "":
 		m.update(r.ID, func(x *store.Run) { x.Phase = "cloning" })
 		src = filepath.Join(m.runDir(r.ID), "src")
+		cleanup = src
 		if err := m.clone(ctx, r.Repo, r.Ref, src); err != nil {
 			fail(err)
 			return
 		}
+		if runner.UsesCSharp(filepath.Join(src, filepath.FromSlash(r.Path))) {
+			if m.cfg.RunnerImageDotnet == "" {
+				_ = os.RemoveAll(src)
+				fail(errors.New("this game uses C# (Godot .NET); set BMO_RUNNER_IMAGE_DOTNET to the .NET runner image (docs/dotnet.md)"))
+				return
+			}
+			r = m.update(r.ID, func(x *store.Run) { x.Godot = strings.TrimSpace(x.Godot + " " + dotnetMark) })
+		}
 	}
 
 	env := []string{"BMO_RUN=" + r.ID}
-	if r.Path != "" {
+	if isBuild(r) {
+		env = append(env, "BMO_MODE=build")
+		if l.exe != "" {
+			env = append(env, "BMO_EXE="+l.exe)
+		}
+		if len(l.args) > 0 {
+			a, _ := json.Marshal(l.args)
+			env = append(env, "BMO_GAME_ARGS="+string(a))
+		}
+	} else if r.Path != "" {
 		env = append(env, "BMO_PROJECT_SUBDIR="+r.Path)
 	}
 	if r.FPSCap > 0 {
@@ -435,8 +571,8 @@ func (m *Manager) launch(ctx context.Context, r store.Run, l *live) {
 	made := func(h string) { m.update(r.ID, func(x *store.Run) { x.Container = h }) }
 	phase := func(p string) { m.update(r.ID, func(x *store.Run) { x.Phase = p }) }
 	p, err := m.host.Place(ctx, r, src, env, made, phase)
-	if src != "" {
-		_ = os.RemoveAll(src)
+	if cleanup != "" {
+		_ = os.RemoveAll(cleanup)
 	}
 	if err != nil {
 		fail(err)
@@ -450,15 +586,29 @@ func (m *Manager) launch(ctx context.Context, r store.Run, l *live) {
 	deadline := time.Now().Add(15 * time.Minute)
 	for time.Now().Before(deadline) {
 		var h struct {
-			State string `json:"state"`
-			Error string `json:"error"`
-			Tools int    `json:"tools"`
+			State  string `json:"state"`
+			Error  string `json:"error"`
+			Tools  int    `json:"tools"`
+			Engine string `json:"engine"`
 		}
 		if err := m.getJSON(ctx, r.RunnerURL+"/health", &h); err == nil {
 			switch h.State {
 			case "ready":
-				m.update(r.ID, func(x *store.Run) { x.Status, x.Phase = "running", "ready" })
-				m.refreshTools(ctx, r.RunnerURL)
+				m.update(r.ID, func(x *store.Run) {
+					x.Status, x.Phase = "running", "ready"
+					if isBuild(*x) && h.Engine != "" {
+						x.Godot = h.Engine + " " + buildMark
+					}
+				})
+				if !isBuild(r) {
+					// A build run offers a smaller set; the list agents see stays Godot's.
+					m.refreshTools(ctx, r.RunnerURL)
+				}
+				if l.onReady != nil {
+					if _, err := m.StartPlaytest(r.ID, *l.onReady, r.By+" (on start)"); err != nil {
+						log.Printf("run %s: playtest on start: %v", r.ID, err)
+					}
+				}
 				return
 			case "failed":
 				fail(errors.New(h.Error))
@@ -496,14 +646,21 @@ func (m *Manager) RuntimeTools() []mcp.Tool {
 	return m.tools
 }
 
-func (m *Manager) clone(ctx context.Context, repo, ref, dst string) error {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
-	defer cancel()
+// gitBase is the git options for a repo: no stored credentials, and the
+// git token in a one-off header only for listed hosts.
+func (m *Manager) gitBase(repo string) []string {
 	base := []string{"-c", "credential.helper=", "-c", "core.askPass=true"}
 	if u, err := url.Parse(repo); err == nil && m.cfg.GitToken != "" && (contains(m.cfg.GitHosts, u.Hostname()) || contains(m.cfg.GitHosts, u.Host)) {
 		basic := base64.StdEncoding.EncodeToString([]byte("bmo:" + m.cfg.GitToken))
 		base = append(base, "-c", "http.extraHeader=Authorization: Basic "+basic)
 	}
+	return base
+}
+
+func (m *Manager) clone(ctx context.Context, repo, ref, dst string) error {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	defer cancel()
+	base := m.gitBase(repo)
 	args := append(append([]string{}, base...), "clone", "--depth", "1", "--recurse-submodules", "--shallow-submodules")
 	if ref != "" {
 		args = append(args, "--branch", ref)
@@ -593,7 +750,11 @@ func tarDir(dir, prefix string, w io.Writer) error {
 		case info.Mode()&fs.ModeSymlink != 0:
 			return nil // links could point outside the project
 		case info.Mode().IsRegular():
-			if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: info.Size(), Uid: 1000, Gid: 1000, ModTime: info.ModTime()}); err != nil {
+			mode := int64(0o644)
+			if info.Mode()&0o111 != 0 {
+				mode = 0o755 // builds need their programs runnable
+			}
+			if err := tw.WriteHeader(&tar.Header{Name: name, Mode: mode, Size: info.Size(), Uid: 1000, Gid: 1000, ModTime: info.ModTime()}); err != nil {
 				return err
 			}
 			f, err := os.Open(p)
@@ -689,7 +850,9 @@ func (m *Manager) pull(ctx context.Context, r store.Run, l *live) {
 		}
 		if m.db.AddLogs(r.ID, lines) == nil {
 			l.logNext = lg.Next
+			m.gameLines(r.ID, l, lines)
 		}
+		m.goalCheck(r.ID, l, time.Now())
 	}
 	var pf struct {
 		Samples []store.Sample `json:"samples"`
@@ -740,6 +903,8 @@ func (m *Manager) finish(id, reason string) store.Run {
 	m.mu.Unlock()
 	if l != nil {
 		l.cancel()
+		m.saveChallenges(id, l)
+		m.challengeNotes(id, "game")
 	}
 	r, _ := m.db.GetRun(id)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -893,6 +1058,24 @@ func (m *Manager) saveShot(id, b64 string) int {
 	return n
 }
 
+// SnapShot takes a screenshot of a live, running game for a note and
+// returns its number, or 0 when there is no game to take one of.
+func (m *Manager) SnapShot(ctx context.Context, id, by string) int {
+	r, err := m.db.GetRun(id)
+	if err != nil || r.Status != "running" {
+		return 0
+	}
+	raw, err := m.Call(ctx, id, "take_screenshot", json.RawMessage(`{"responseMode":"preview"}`), by)
+	if err != nil {
+		return 0
+	}
+	if _, isErr, _ := readResult(raw); isErr {
+		return 0
+	}
+	r, _ = m.db.GetRun(id)
+	return r.Shots
+}
+
 // ShotPath is where a run's screenshot n is kept.
 func (m *Manager) ShotPath(id string, n int) string {
 	return filepath.Join(m.runDir(id), "shots", fmt.Sprintf("%d.png", n))
@@ -924,4 +1107,16 @@ func clip(s string, n int) string {
 		return s
 	}
 	return s[:n] + "…"
+}
+
+// dotnetMark is added to a run's Godot label when the game uses C#; the
+// hosts then start the .NET runner image.
+const dotnetMark = ".NET"
+
+// imageFor is the runner image for a run.
+func (c Config) imageFor(r store.Run) string {
+	if strings.HasSuffix(r.Godot, dotnetMark) && c.RunnerImageDotnet != "" {
+		return c.RunnerImageDotnet
+	}
+	return c.RunnerImage
 }

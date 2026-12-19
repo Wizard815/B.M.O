@@ -45,7 +45,7 @@ Uploads are kept 7 days.
 | --- | --- | --- |
 | Unity | `Game.x86_64` next to `UnityPlayer.so` or `Game_Data/` | `-screen-fullscreen 0 -screen-width 1280 -screen-height 720 -logFile -` |
 | Unreal | `Game.sh` next to `Game/Binaries/Linux` | `-windowed -ResX=1280 -ResY=720 -stdout -FullStdOutLogOutput -nosplash -nosound` |
-| Godot export | `game.x86_64` next to `game.pck` | `--resolution 1280x720 --position 0,0 --audio-driver Dummy` |
+| Godot export | `game.x86_64` next to `game.pck`, or one program with the pack inside (Embed PCK) | `--resolution 1280x720 --position 0,0 --audio-driver Dummy` |
 | anything else | the first Linux program (ELF) | nothing |
 
 Crash handlers and `.so` libraries are skipped. Errors in the log are read
@@ -82,6 +82,13 @@ The line must start with `[bmo] `, or come right after Unreal's own prefix
   player settings, or keep Vulkan and expect it to be slow. Unreal 5 needs
   Vulkan; on the CPU it is very slow (a few frames a second). GPU runs are
   on hold.
+- **A Godot game crashes (segmentation fault) while it starts**: runs
+  draw on the CPU, and Godot's Vulkan renderer can crash there (seen with
+  a shader warm-up screen). The crash note says so. Run again with
+  `"args": ["--rendering-driver", "opengl3"]`: if it still crashes, it's
+  the game.
+- **"terminated, code 143" notes**: older B.M.O counted its own restart
+  between rounds as a crash. Fixed; ignore them on old runs.
 - **Keys do nothing**: the game must have keyboard focus. B.M.O puts the
   mouse on the screen's middle when the game starts; a launcher or a
   "press any key" screen needs a click first (agents: `mouse_button`).

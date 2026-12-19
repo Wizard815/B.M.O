@@ -77,6 +77,11 @@ func TestRunner_FindsTheGameInABuild(t *testing.T) {
 	writeFile(t, filepath.Join(godot, "mygame.x86_64"), elf, 0o644)
 	writeFile(t, filepath.Join(godot, "mygame.pck"), "x", 0o644)
 
+	// A Godot export with the pack embedded in the program (one file).
+	embedded := t.TempDir()
+	writeFile(t, filepath.Join(embedded, "KillTheWizard.x86_64"), elf+"pack\x00\x00GDPC", 0o644)
+	writeFile(t, filepath.Join(embedded, "libsteam_api.so"), elf, 0o644)
+
 	other := t.TempDir()
 	writeFile(t, filepath.Join(other, "readme.txt"), "hi", 0o644)
 	writeFile(t, filepath.Join(other, "bin", "game"), elf, 0o644)
@@ -85,6 +90,7 @@ func TestRunner_FindsTheGameInABuild(t *testing.T) {
 		{unity, "Game.x86_64", "Unity"},
 		{unreal, "Game.sh", "Unreal"},
 		{godot, "mygame.x86_64", "Godot"},
+		{embedded, "KillTheWizard.x86_64", "Godot"},
 		{other, "bin/game", "Linux"},
 	} {
 		exe, engine, err := FindBuild(c.root, "")
@@ -311,4 +317,40 @@ func mustCall(t *testing.T, b *Build, name, args string) json.RawMessage {
 		t.Fatal(err)
 	}
 	return raw
+}
+
+func TestRunner_BuildStopIsNotACrash(t *testing.T) {
+	dir := t.TempDir()
+	game := filepath.Join(dir, "game.sh")
+	writeFile(t, game, "#!/bin/sh\nwhile true; do sleep 0.1; done\n", 0o755)
+	var notes []string
+	var mu sync.Mutex
+	b := &Build{Root: dir, Exe: game, Engine: "Godot", W: 64, H: 36, LogPath: filepath.Join(dir, "game.log"), X: &fakeX{},
+		Note: func(s string) { mu.Lock(); notes = append(notes, s); mu.Unlock() }}
+	for i := 0; i < 2; i++ { // the second Start stops the first game
+		if err := b.Start(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b.Stop()
+	time.Sleep(300 * time.Millisecond)
+	mu.Lock()
+	defer mu.Unlock()
+	if len(notes) != 0 {
+		t.Fatalf("B.M.O stopping the game is not a crash: %v", notes)
+	}
+}
+
+func TestRunner_GodotCrashSaysToTryOpenGL(t *testing.T) {
+	b := &Build{Engine: "Godot"}
+	if h := b.crashHint("segmentation fault"); !strings.Contains(h, "opengl3") {
+		t.Fatalf("a Godot segfault should say to try OpenGL: %q", h)
+	}
+	b.Args = []string{"--rendering-driver", "opengl3"}
+	if h := b.crashHint("segmentation fault"); h != "" {
+		t.Fatalf("already on another driver: %q", h)
+	}
+	if h := (&Build{Engine: "Unity"}).crashHint("segmentation fault"); h != "" {
+		t.Fatalf("only Godot: %q", h)
+	}
 }

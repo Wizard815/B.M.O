@@ -696,6 +696,12 @@ func (t *tester) run(steps []todoStep) error {
 			return err
 		}
 	}
+	// A crash in the last second of mashing reaches the log just after the
+	// bot answers: give the log a moment and look once more.
+	time.Sleep(1500 * time.Millisecond)
+	for _, e := range t.newErrors() {
+		t.note("crash", "an error showed up at the end of the playtest: "+clip(e, 300), "", 0)
+	}
 	t.shot("end")
 	t.did("Done: %d new notes", t.found())
 	return nil

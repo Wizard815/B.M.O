@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	"image/jpeg"
@@ -137,12 +138,44 @@ func engineOf(root, exe string) string {
 		return "Unreal"
 	case exists(filepath.Join(dir, "UnityPlayer.so")) || exists(filepath.Join(dir, base+"_Data")):
 		return "Unity"
-	case exists(filepath.Join(dir, base+".pck")) || strings.Contains(strings.ToLower(filepath.Base(exe)), "godot"):
+	case exists(filepath.Join(dir, base+".pck")) || strings.Contains(strings.ToLower(filepath.Base(exe)), "godot") || godotPck(exe):
 		return "Godot"
 	case strings.Contains(exe, filepath.Join("Binaries", "Linux")):
 		return "Unreal"
 	}
 	return "Linux"
+}
+
+// crashHint adds what to try when a Godot build crashes on a run's
+// CPU-drawn screen: Godot's Vulkan renderer can crash on lavapipe where the
+// OpenGL one runs, so the crash may not be the game's.
+func (b *Build) crashHint(how string) string {
+	if b.Engine != "Godot" || how != "segmentation fault" {
+		return ""
+	}
+	for _, a := range b.Args {
+		if a == "--rendering-driver" || strings.HasPrefix(a, "--rendering-driver=") {
+			return ""
+		}
+	}
+	return `. Runs draw on the CPU, where Godot's Vulkan renderer can crash: run again with args ["--rendering-driver","opengl3"] to see if the game itself crashes`
+}
+
+// godotPck says whether a program carries a Godot game inside it (an
+// export with "Embed PCK" on ends with the pack's magic, GDPC).
+func godotPck(exe string) bool {
+	f, err := os.Open(exe)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil || st.Size() < 4 {
+		return false
+	}
+	b := make([]byte, 4)
+	_, err = f.ReadAt(b, st.Size()-4)
+	return err == nil && string(b) == "GDPC"
 }
 
 func exists(p string) bool { _, err := os.Stat(p); return err == nil }
@@ -277,6 +310,7 @@ type Build struct {
 	exitCode int
 	how      string // the signal that ended it, e.g. "segmentation fault"
 	exited   bool
+	stopping *exec.Cmd // the game Stop is ending: its exit is not a crash
 	frozen   bool
 	lines    []string
 	deaths   []time.Time
@@ -422,14 +456,14 @@ func (b *Build) Start(ctx context.Context) error {
 			}
 		}
 		b.mu.Lock()
-		stopped := b.cmd != c // Stop let go of it: not a crash
+		stopped := b.cmd != c || b.stopping == c // Stop ended it: not a crash
 		if !stopped {
 			b.running, b.exited, b.exitCode, b.how = false, true, code, how
 		}
 		b.mu.Unlock()
 		if b.Note != nil && !stopped {
 			if how != "" {
-				b.Note(fmt.Sprintf("ERROR: the game crashed (%s, code %d)", how, code))
+				b.Note(fmt.Sprintf("ERROR: the game crashed (%s, code %d)%s", how, code, b.crashHint(how)))
 			} else {
 				b.Note(fmt.Sprintf("the game exited (code %d)", code))
 			}
@@ -487,6 +521,15 @@ func (b *Build) code() string {
 	return fmt.Sprint(b.exitCode)
 }
 
+// exitWhy says how the game ended, with what to try when it may not be
+// the game's fault.
+func (b *Build) exitWhy() string {
+	b.mu.Lock()
+	how := b.how
+	b.mu.Unlock()
+	return "the game exited (code " + b.code() + ")" + b.crashHint(how)
+}
+
 // Stop ends the game (its whole process group) and says whether one ran.
 func (b *Build) Stop() (int, bool) {
 	b.mu.Lock()
@@ -497,6 +540,9 @@ func (b *Build) Stop() (int, bool) {
 	}
 	b.releaseAll()
 	if running {
+		b.mu.Lock()
+		b.stopping = c
+		b.mu.Unlock()
 		pg := -c.Process.Pid
 		_ = syscall.Kill(pg, syscall.SIGCONT)
 		_ = syscall.Kill(pg, syscall.SIGTERM)
@@ -880,7 +926,7 @@ func (b *Build) frame(width int) (string, error) {
 // slices, then freezes it again and returns the new frame.
 func (b *Build) vstep(ctx context.Context, cfg map[string]any) (map[string]any, error) {
 	if !b.alive() {
-		return nil, fmt.Errorf("the game exited (code %s)", b.code())
+		return nil, errors.New(b.exitWhy())
 	}
 	var chunks [6][]string
 	if cs, ok := cfg["chunks"].([]any); ok {
@@ -914,7 +960,7 @@ func (b *Build) vstep(ctx context.Context, cfg map[string]any) (map[string]any, 
 	}
 	b.Freeze()
 	if !b.alive() {
-		return nil, fmt.Errorf("the game exited (code %s)", b.code())
+		return nil, errors.New(b.exitWhy())
 	}
 	frame, err := b.frame(cfgInt(cfg, "width", 640))
 	if err != nil {
@@ -958,7 +1004,7 @@ func (b *Build) mash(ctx context.Context, cfg map[string]any) (map[string]any, e
 		}
 		if !b.alive() {
 			b.releaseAll()
-			return nil, fmt.Errorf("the game exited (code %s) %.0f s into mashing", b.code(), time.Since(start).Seconds())
+			return nil, fmt.Errorf("%s %.0f s into mashing", b.exitWhy(), time.Since(start).Seconds())
 		}
 		t := time.Since(start).Seconds()
 		r := rng.Float64()

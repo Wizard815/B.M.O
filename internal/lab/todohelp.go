@@ -93,10 +93,16 @@ func (m *Manager) TodoHelp(ctx context.Context, id, goal, current string) (TodoH
 	if err != nil {
 		return TodoHelp{}, err
 	}
+	return parseHelper(text, scan, model)
+}
+
+// parseHelper reads the helper's JSON answer; only lines that parse stay.
+func parseHelper(text string, scan map[string]any, model string) (TodoHelp, error) {
 	var rep struct {
 		Todo json.RawMessage `json:"todo"`
 		Why  string          `json:"why"`
 	}
+	var err error
 	if i, j := strings.Index(text, "{"), strings.LastIndex(text, "}"); i >= 0 && j > i {
 		err = json.Unmarshal([]byte(text[i:j+1]), &rep)
 	} else {

@@ -47,6 +47,11 @@ All settings are environment variables, usually in `.env`.
 | `BMO_BUILD_MAX_MB` | `4096` | Largest build archive (download or upload); unpacked it may be four times that ([builds.md](builds.md)) |
 | `BMO_GIT_TOKEN` | empty | Read-only token for private repos |
 | `BMO_GIT_TOKEN_HOSTS` | empty | Hosts the token is sent to; it is never sent anywhere else |
+| `BMO_FIX_TARGETS` | empty | Where fix lists can be sent: `name=https://...` pairs, comma-separated (a Hermes Studio or UpstreamManager hook, a Mattermost incoming webhook). Only these addresses are ever posted to ([plans.md](plans.md#fix-lists)) |
+| `BMO_FIX_KEY_<NAME>` | empty | A Bearer key for one target (`BMO_FIX_KEY_STUDIO`) |
+| `BMO_ISSUE_TOKEN` | `BMO_GIT_TOKEN` | Opens issues with the fix list. Sent only to hosts in `BMO_GIT_TOKEN_HOSTS` |
+| `BMO_GITLAB_HOSTS` | `gitlab.com` | Repo hosts that are GitLab (others are GitHub or Forgejo/Gitea) |
+| `BMO_DEMO_DIR` | `/usr/share/bmo/demo` | The demo game's files, for the step picker |
 | `BMO_FORGE_URL` | empty | Forgejo (e.g. `http://Forgejo:3000`) for the repo, branch, folder and build pick lists; put its host in `BMO_GIT_TOKEN_HOSTS` for private repos ([plans.md](plans.md)) |
 | `BMO_GPU` | empty | Standalone only: `nvidia` allows GPU runs; see [gpu.md](gpu.md) |
 

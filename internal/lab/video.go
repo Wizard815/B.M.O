@@ -3,6 +3,7 @@ package lab
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -127,4 +129,25 @@ func (m *Manager) Playtests(id string) []PlaytestStatus {
 	var list []PlaytestStatus
 	_, _ = m.db.GetKV("playtests:"+id, &list)
 	return list
+}
+
+// SaveFrame keeps a PNG a person took from a playtest video (the
+// dashboard draws the paused frame) as one of the run's screenshots.
+func (m *Manager) SaveFrame(id, data string) (int, error) {
+	data = strings.TrimPrefix(data, "data:image/png;base64,")
+	b, err := base64.StdEncoding.DecodeString(data)
+	if err != nil || len(b) < 8 || string(b[:8]) != "\x89PNG\r\n\x1a\n" {
+		return 0, fmt.Errorf("frame must be a PNG")
+	}
+	if len(b) > 6<<20 {
+		return 0, fmt.Errorf("frame is over 6 MB")
+	}
+	if _, err := m.db.GetRun(id); err != nil {
+		return 0, fmt.Errorf("no run %s", id)
+	}
+	n := m.saveShot(id, data)
+	if n == 0 {
+		return 0, fmt.Errorf("couldn't keep the frame")
+	}
+	return n, nil
 }

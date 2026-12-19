@@ -458,6 +458,14 @@ func (s *MCPServer) call(ctx context.Context, ss *session, name string, rawArgs 
 			return errResult("%v", err)
 		}
 		return textResult(res)
+	case "bmo_fix_list":
+		var id string
+		_ = json.Unmarshal(args["plan_run"], &id)
+		l, err := s.M.FixList(id)
+		if err != nil {
+			return errResult("%v", err)
+		}
+		return textResult(map[string]any{"fix_list": l.Markdown, "items": l.Items, "repo": l.Repo, "ref": l.Ref, "path": l.Path, "plan": l.Plan, "plan_run": l.PlanRun})
 	case "bmo_plans":
 		return textResult(map[string]any{"plans": s.M.Plans(), "runs": s.M.PlanRuns(20)})
 	case "bmo_run_plan":
@@ -600,6 +608,9 @@ func (s *MCPServer) feedback(id string, afterPlaytest bool) json.RawMessage {
 			line += " (at " + n.Where + ")"
 		}
 		line += " · " + n.By
+		if n.Video > 0 {
+			line += fmt.Sprintf(" · tagged at %s in video %s/api/runs/%s/videos/%d", clock(n.VideoAt), strings.TrimRight(s.PublicURL, "/"), id, n.Video)
+		}
 		if n.Shot > 0 {
 			line += fmt.Sprintf(" · screenshot %s/api/runs/%s/shots/%d", strings.TrimRight(s.PublicURL, "/"), id, n.Shot)
 		}
@@ -651,4 +662,10 @@ func shotURLs(base, id string, n int) []string {
 		out = append(out, fmt.Sprintf("%s/api/runs/%s/shots/%d", strings.TrimRight(base, "/"), id, i))
 	}
 	return out
+}
+
+// clock writes seconds as m:ss.
+func clock(sec float64) string {
+	t := int(sec + 0.5)
+	return fmt.Sprintf("%d:%02d", t/60, t%60)
 }

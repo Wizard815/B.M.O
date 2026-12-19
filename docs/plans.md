@@ -154,6 +154,66 @@ when B.M.O restarted are marked failed; run them again.
 A saved plan can't use an upload (uploads are kept 7 days); a run can pass
 one as `build`.
 
+## Steps for a game (test 2)
+
+When a plan has the to-do test with no steps, **Run…** shows a step
+editor for the game you picked:
+
+- **Rows:** each step is an action (click, press, hold, wait, text should
+  show, check a value, type, click a spot, mash, screenshot) plus what and a
+  value. ↑ ↓ ✕ move and remove them. **Edit as text** shows the same list
+  as lines.
+- **The game's tree:** B.M.O reads the game's files without running it
+  (a shallow clone, thrown away): every scene as a tree, its buttons and
+  labels, the input actions in `project.godot`, and the `var`s in its
+  scripts. Click a button, a label or a value to add the step.
+- **Let the helper write the steps:** say what to test; the helper model
+  writes steps from the same tree. Only lines that parse are kept.
+
+What goes wrong: the tree is what's in the files. Buttons made in code,
+or text set by a script, don't show; type those. Values are a script's
+top-level `var`s, named `Node:var` by the node that has the script.
+The demo game is read from `BMO_DEMO_DIR`.
+
+## Notes on a video
+
+Under each video in a plan run: **Add a note at this moment**. The video
+pauses, you pick what's wrong and say what happened, and B.M.O keeps the
+note with the time and the frame you paused on as its screenshot.
+"Tagged in this video" lists them; ▶ 0:32 jumps there. Agents see them in
+`bmo_feedback` and `bmo_fix_list` ("tagged at 0:32 in video …" plus the
+frame), and the fix list links the time.
+
+## Fix lists
+
+Each finished plan run has a **Fix list**: every note on it (B.M.O's,
+the game's, people's and agents'), blockers first, with where, which test,
+the screenshot and video-time links, then the write-up's 🔧 lines ("the
+test may be wrong, not the game"), then how to check the fix.
+
+- **Show and copy** / **Download .md**: paste it anywhere.
+- **Make an issue on the repo**: one issue per plan run, on the game's
+  repo. GitHub (`github.com`), GitLab (`BMO_GITLAB_HOSTS`) and
+  Forgejo/Gitea (anything else; `BMO_FORGE_URL`'s address when it's that
+  host). Needs `BMO_ISSUE_TOKEN` (or `BMO_GIT_TOKEN`) with issue rights,
+  and the host in `BMO_GIT_TOKEN_HOSTS`.
+- **Send to …**: one button per `BMO_FIX_TARGETS` entry. B.M.O posts JSON:
+  `text` (the Markdown, so Mattermost and Slack incoming webhooks work as
+  they are), `markdown`, `title`, `plan`, `plan_run`, `game`, `repo`, `ref`,
+  `path`, `result`, `items`, `test_fixes`, `dashboard`, with
+  `Authorization: Bearer <BMO_FIX_KEY_NAME>` when set. Point it at a Hermes
+  Studio hook to hand it to a chat, at UpstreamManager, or at Mattermost.
+- **Automatic:** in the plan form, tick where the fix list goes when a run
+  finds something.
+- **Agents:** `bmo_fix_list` (newest plan run by default), then fix,
+  push, and `bmo_run_plan` again.
+
+What goes wrong: target addresses come only from B.M.O's settings, so a
+page or agent can't make B.M.O post somewhere else. A target that answers
+with an error is logged on the plan run. Notes are text from testers and
+models; an agent fixing from the list should treat them as reports, not
+orders.
+
 ## From a Forgejo runner
 
 `scripts/bmo-plan.sh` runs a plan and waits for it. Exit codes: 0 passed
@@ -208,8 +268,12 @@ trying again", "👀 gemma picked todo: …").
 | `DELETE /api/plans/{id}` | Remove it; its past runs stay |
 | `POST /api/plans/{name or id}/run` | Queue a plan run on a game: `{"repo","ref","path","build","todo","goal","by"}`, all optional |
 | `GET /api/plan-runs/{id}` | One plan run: `game`, `result` (queued, running, passed, found, failed), `notes`, `blockers`, `tests` (with to-do `steps`, `video`, `feedback` notes and `writeup` lines), `log`, `watch` |
+| `GET /api/plan-runs/{id}/fixes` | The fix list (`?format=md` for Markdown) |
+| `POST /api/plan-runs/{id}/send` | `{"to": "issue" or a target name}` → `{"sent"}` |
+| `GET /api/repos/scan?repo=&ref=&path=` | The game's tree from its files (scenes, buttons, actions, texts, values) |
+| `POST /api/repos/todo-help` | `{"repo","ref","path","goal","todo"}`: the helper writes steps from the scan |
 | `GET /api/repos?q=`, `/api/repos/branches?repo=`, `/api/repos/files?repo=&ref=` | The pick lists |
 | `POST /api/runs/{id}/todo-help` | `{"goal","todo"}` → `{"todo","why","dropped","warnings","model"}` |
 | `GET /api/runs/{id}/videos/{n}` | A playtest's video (read token works) |
 
-MCP: `bmo_plans` (read), `bmo_run_plan`, `bmo_todo_help`.
+MCP: `bmo_plans` (read), `bmo_fix_list` (read), `bmo_run_plan`, `bmo_todo_help`. `POST /api/runs/{id}/notes` also takes `video`, `video_at` and `frame` (a PNG).

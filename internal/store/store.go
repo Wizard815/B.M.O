@@ -74,6 +74,10 @@ type Note struct {
 	Step     int       `json:"step"`            // the tool call it came from, 0 = none
 	Repro    string    `json:"repro,omitempty"` // JSON: the inputs that led to it, for a replay test
 	Verified bool      `json:"verified"`        // seen by B.M.O's bot, the game, or a second person
+	// Video and VideoAt: a note a person tagged on a playtest video, at
+	// this many seconds into video number Video (0 = none).
+	Video   int     `json:"video,omitempty"`
+	VideoAt float64 `json:"video_at,omitempty"`
 }
 
 // Usage is one reading of a run container's CPU and memory.
@@ -185,7 +189,7 @@ func Open(path string) (*Store, error) {
 			}
 		}
 	}
-	for _, col := range []string{"repro TEXT DEFAULT ''", "verified INTEGER DEFAULT 0"} {
+	for _, col := range []string{"repro TEXT DEFAULT ''", "verified INTEGER DEFAULT 0", "video INTEGER DEFAULT 0", "video_at REAL DEFAULT 0"} {
 		name := strings.Fields(col)[0]
 		var n int
 		_ = db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('notes') WHERE name=?`, name).Scan(&n)
@@ -337,7 +341,8 @@ func (s *Store) AddNote(nt Note) (n int, added bool, err error) {
 	if nt.Verified {
 		v = 1
 	}
-	if _, err := tx.Exec(`INSERT INTO notes VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`, nt.RunID, n, ms(nt.At), nt.By, nt.Source, nt.Kind, nt.Severity, nt.Text, nt.Where, nt.Shot, nt.Step, nt.Repro, v); err != nil {
+	if _, err := tx.Exec(`INSERT INTO notes (run_id,n,at,by,source,kind,severity,text,place,shot,step,repro,verified,video,video_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		nt.RunID, n, ms(nt.At), nt.By, nt.Source, nt.Kind, nt.Severity, nt.Text, nt.Where, nt.Shot, nt.Step, nt.Repro, v, nt.Video, nt.VideoAt); err != nil {
 		return 0, false, err
 	}
 	if _, err := tx.Exec(`UPDATE runs SET notes=notes+1 WHERE id=?`, nt.RunID); err != nil {
@@ -348,7 +353,7 @@ func (s *Store) AddNote(nt Note) (n int, added bool, err error) {
 
 // Notes returns a run's playtester notes in the order they were filed.
 func (s *Store) Notes(runID string) ([]Note, error) {
-	rows, err := s.db.Query(`SELECT run_id,n,at,by,source,kind,severity,text,place,shot,step,repro,verified FROM notes WHERE run_id=? ORDER BY n`, runID)
+	rows, err := s.db.Query(`SELECT run_id,n,at,by,source,kind,severity,text,place,shot,step,repro,verified,video,video_at FROM notes WHERE run_id=? ORDER BY n`, runID)
 	if err != nil {
 		return nil, err
 	}
@@ -358,7 +363,7 @@ func (s *Store) Notes(runID string) ([]Note, error) {
 		var nt Note
 		var at int64
 		var v int
-		if err := rows.Scan(&nt.RunID, &nt.N, &at, &nt.By, &nt.Source, &nt.Kind, &nt.Severity, &nt.Text, &nt.Where, &nt.Shot, &nt.Step, &nt.Repro, &v); err != nil {
+		if err := rows.Scan(&nt.RunID, &nt.N, &at, &nt.By, &nt.Source, &nt.Kind, &nt.Severity, &nt.Text, &nt.Where, &nt.Shot, &nt.Step, &nt.Repro, &v, &nt.Video, &nt.VideoAt); err != nil {
 			return nil, err
 		}
 		nt.At, nt.Verified = tm(at), v == 1

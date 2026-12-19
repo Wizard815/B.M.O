@@ -7,6 +7,7 @@ import (
 	_ "embed"
 	"encoding/hex"
 	"encoding/json"
+	"math"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
@@ -106,7 +107,7 @@ func (w *Web) Handler() http.Handler {
 			"runner_image": w.Cfg.RunnerImage, "godot": w.Cfg.GodotLabel, "max_runs": w.Cfg.MaxRuns,
 			"active": len(w.M.ActiveIDs()), "gpu": w.Cfg.GPU, "max_life": w.Cfg.MaxLife.String(), "idle_life": w.Cfg.IdleLife.String(),
 			"mcp_url": strings.TrimRight(w.Cfg.PublicURL, "/") + "/mcp", "tools": len(AgentTools(w.M.RuntimeTools())),
-			"profiles": w.M.Profiles(), "budget": w.M.Budget(), "watch_model": w.M.cfg.WatchModel, "report_model": w.M.cfg.ReportModel, "helper_model": w.M.cfg.HelperModel, "repo_sources": w.M.RepoSources(),
+			"profiles": w.M.Profiles(), "budget": w.M.Budget(), "watch_model": w.M.cfg.WatchModel, "report_model": w.M.cfg.ReportModel, "helper_model": w.M.cfg.HelperModel, "repo_sources": w.M.RepoSources(), "fix_targets": w.M.FixTargets(),
 		})
 	}))
 	mux.HandleFunc("GET /api/runs", w.need("read", func(rw http.ResponseWriter, r *http.Request) {
@@ -276,13 +277,30 @@ func (w *Web) Handler() http.Handler {
 		var in struct {
 			store.Note
 			Screenshot bool `json:"screenshot"`
+			// Frame: a PNG of the video at video_at, from the browser.
+			Frame string `json:"frame"`
 		}
-		if err := json.NewDecoder(http.MaxBytesReader(rw, r.Body, 1<<16)).Decode(&in); err != nil {
-			http.Error(rw, "bad request", 400)
+		if err := json.NewDecoder(http.MaxBytesReader(rw, r.Body, 8<<20)).Decode(&in); err != nil {
+			http.Error(rw, "bad request (a frame is 6 MB at most)", 400)
 			return
 		}
 		nt := store.Note{RunID: r.PathValue("id"), By: "dashboard", Source: "person", Kind: in.Kind, Text: in.Text, Where: in.Where, Severity: in.Severity}
-		if in.Screenshot {
+		if in.Video > 0 {
+			if _, err := os.Stat(w.M.VideoPath(nt.RunID, in.Video)); err != nil || in.VideoAt < 0 || in.VideoAt > 4*3600 {
+				http.Error(rw, "no such video on this run, or the time is outside it", 400)
+				return
+			}
+			nt.Video, nt.VideoAt = in.Video, math.Round(in.VideoAt*10)/10
+		}
+		switch {
+		case in.Frame != "":
+			n, err := w.M.SaveFrame(nt.RunID, in.Frame)
+			if err != nil {
+				http.Error(rw, err.Error(), 400)
+				return
+			}
+			nt.Shot = n
+		case in.Screenshot:
 			nt.Shot = w.M.SnapShot(r.Context(), nt.RunID, "dashboard")
 		}
 		kept, _, err := w.M.AddNote(nt)
@@ -415,7 +433,7 @@ func (w *Web) Handler() http.Handler {
 			limit = 100
 		}
 		writeJSON(rw, map[string]any{"plans": w.M.Plans(), "runs": w.M.PlanRuns(limit), "watch_choices": WatchChoices,
-			"busy": w.M.busyWhy(), "watch_model": w.M.cfg.WatchModel, "report_model": w.M.cfg.ReportModel, "helper_model": w.M.cfg.HelperModel})
+			"busy": w.M.busyWhy(), "watch_model": w.M.cfg.WatchModel, "report_model": w.M.cfg.ReportModel, "helper_model": w.M.cfg.HelperModel, "fix_targets": w.M.FixTargets()})
 	}))
 	mux.HandleFunc("POST /api/plans", w.need("full", func(rw http.ResponseWriter, r *http.Request) {
 		var in Plan
@@ -451,6 +469,56 @@ func (w *Web) Handler() http.Handler {
 			return
 		}
 		writeJSON(rw, f)
+	}))
+	mux.HandleFunc("GET /api/repos/scan", w.need("full", func(rw http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		s, err := w.M.ScanRepo(r.Context(), q.Get("repo"), q.Get("ref"), q.Get("path"))
+		if err != nil {
+			http.Error(rw, err.Error(), 400)
+			return
+		}
+		writeJSON(rw, s)
+	}))
+	mux.HandleFunc("POST /api/repos/todo-help", w.need("full", func(rw http.ResponseWriter, r *http.Request) {
+		var in struct{ Repo, Ref, Path, Goal, Todo string }
+		if err := json.NewDecoder(http.MaxBytesReader(rw, r.Body, 1<<16)).Decode(&in); err != nil {
+			http.Error(rw, "bad request", 400)
+			return
+		}
+		h, err := w.M.RepoTodoHelp(r.Context(), in.Repo, in.Ref, in.Path, in.Goal, in.Todo)
+		if err != nil {
+			http.Error(rw, err.Error(), 400)
+			return
+		}
+		writeJSON(rw, h)
+	}))
+	mux.HandleFunc("GET /api/plan-runs/{id}/fixes", w.need("read", func(rw http.ResponseWriter, r *http.Request) {
+		l, err := w.M.FixList(r.PathValue("id"))
+		if err != nil {
+			http.Error(rw, err.Error(), 404)
+			return
+		}
+		if r.URL.Query().Get("format") == "md" {
+			rw.Header().Set("Content-Type", "text/markdown; charset=utf-8")
+			_, _ = rw.Write([]byte(l.Markdown))
+			return
+		}
+		writeJSON(rw, l)
+	}))
+	mux.HandleFunc("POST /api/plan-runs/{id}/send", w.need("full", func(rw http.ResponseWriter, r *http.Request) {
+		var in struct {
+			To string `json:"to"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(rw, r.Body, 1<<12)).Decode(&in); err != nil || in.To == "" {
+			http.Error(rw, `bad request: send {"to": "issue" or a target name}`, 400)
+			return
+		}
+		where, err := w.M.SendFixes(r.Context(), r.PathValue("id"), in.To, "dashboard")
+		if err != nil {
+			http.Error(rw, err.Error(), 400)
+			return
+		}
+		writeJSON(rw, map[string]any{"sent": where})
 	}))
 	mux.HandleFunc("GET /api/plan-runs/{id}", w.need("read", func(rw http.ResponseWriter, r *http.Request) {
 		f, ok := w.M.PlanRunOf(r.PathValue("id"))

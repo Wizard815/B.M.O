@@ -112,6 +112,26 @@ details.past>summary{cursor:pointer}
 .ptgrid video{width:100%;background:#111;border-radius:6px;display:block}
 ul.notes.small li{grid-template-columns:1fr 120px}
 ul.notes.small img{width:120px}
+.vbar{display:flex;gap:10px;align-items:center;margin-top:6px;flex-wrap:wrap}
+.tagf{display:grid;gap:6px;margin-top:8px;padding:8px;border:1px solid var(--line,#ddd);border-radius:6px}
+.tagf label{display:grid;gap:2px;font-size:13px}
+[hidden]{display:none!important}
+.stepgrid{display:grid;grid-template-columns:minmax(0,3fr) minmax(220px,2fr);gap:14px}
+@media (max-width:800px){.stepgrid{grid-template-columns:1fr}}
+ol.steplist{list-style:none;padding:0;margin:6px 0;display:grid;gap:6px}
+.steplist li.steprow{display:grid;padding:0;border:0;grid-template-columns:1.6em minmax(0,1.3fr) minmax(0,1.2fr) minmax(0,.8fr) auto;gap:6px;align-items:center}
+.steprow select,.steprow input{width:100%;min-width:0}.steprow input.wide{grid-column:2/4}.steprow .err{grid-column:4}
+.stepn{min-width:1.6em;font-variant-numeric:tabular-nums;color:var(--quiet,#777);text-align:right}
+.rowbtns{display:flex;gap:2px}.rowbtns button{min-width:36px;min-height:36px;padding:0 6px}
+.steptools{display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+.steptext{min-height:10em;font-family:ui-monospace,monospace;width:100%}
+.gametree{max-height:420px;overflow:auto;border-left:1px solid var(--line,#ddd);padding-left:12px;font-size:13px}
+.gametree h4{margin:6px 0 4px}.gametree ul.tree{list-style:none;padding:0;margin:4px 0}.gametree li{padding:2px 0}
+.gametree .tn{font-weight:600}.chips{display:flex;flex-wrap:wrap;gap:4px}
+button.chip{min-height:30px;padding:2px 8px;font-size:12px;border-radius:999px}
+.fixbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:10px 0;padding-top:8px;border-top:1px solid var(--line,#ddd)}
+.fixmd{flex-basis:100%;display:grid;gap:6px}.fixmd textarea{min-height:14em;font-family:ui-monospace,monospace;font-size:12px}
+button.seek{min-height:36px;padding:2px 8px;font-variant-numeric:tabular-nums}
 @media (max-width:700px){.ptgrid{grid-template-columns:1fr}}
 </style>
 </head>
@@ -324,6 +344,153 @@ async function pickers(ids) {
   } catch (err) { /* no list: the text boxes stay */ }
 }
 
+/* ---------- the step tree (to-do steps for one game) ---------- */
+// Steps are rows (action + what + value), picked from what B.M.O read in
+// the game's files (scenes, buttons, labels, input actions, script vars).
+// The text form is the same to-do list B.M.O always runs.
+const stepVerbs = {
+  click: {label:"Click a button", what:"Button", pick: sc => sc.buttons.map(b => b.text || b.name)},
+  press: {label:"Press a key or action", what:"Key or action", pick: sc => [...sc.actions, ...stepKeys]},
+  hold: {label:"Hold a key or action", what:"Key or action", val:"Seconds", def:"1", pick: sc => [...sc.actions, ...stepKeys]},
+  wait: {label:"Wait", val:"Seconds", def:"0.5"},
+  see: {label:"Text should show", what:"Text", pick: sc => sc.texts},
+  check: {label:"Check a value", what:"Node:property", val:"Should be", def:"== 100", pick: sc => sc.values},
+  type: {label:"Type text", val:"Text"},
+  clickat: {label:"Click a spot", val:"x y", def:"640 360"},
+  mash: {label:"Mash buttons", val:"Seconds", def:"5"},
+  shot: {label:"Take a screenshot"},
+};
+const stepKeys = ["Space", "Enter", "Escape", "Left", "Right", "Up", "Down", "W", "A", "S", "D", "ui_accept", "ui_cancel", "ui_left", "ui_right", "ui_up", "ui_down"];
+const stepQuote = w => /\s/.test(w) && !/^".*"$/.test(w) ? JSON.stringify(w) : w;
+function stepLine(r) {
+  const w = (r.what || "").trim(), v = (r.val || "").trim();
+  switch (r.verb) {
+    case "click": return `click ${stepQuote(w)}`;
+    case "press": return `press ${w}`;
+    case "hold": return `hold ${w} ${v || 1}`;
+    case "wait": return `wait ${v || 0.5}`;
+    case "see": return `see ${w}`;
+    case "check": return `check ${w} ${/^(==|!=|<=|>=|<|>|=)/.test(v) ? v : "== " + v}`;
+    case "type": return `type ${v}`;
+    case "clickat": return `click at ${v}`;
+    case "mash": return `mash ${v || 5}`;
+    case "shot": return "shot";
+  }
+  return "";
+}
+function stepParse(line) {
+  line = line.replace(/^\s*(?:[-*+]|\d+[.)])?\s*(?:\[[ xX]?\]\s*)?/, "").trim();
+  if (!line || line.startsWith("#")) return null;
+  let m;
+  if ((m = line.match(/^click at\s+(.+)$/i))) return {verb:"clickat", val:m[1]};
+  if ((m = line.match(/^(?:click|tap)\s+(.+)$/i))) return {verb:"click", what:m[1].replace(/^"(.*)"$/, "$1")};
+  if ((m = line.match(/^hold\s+(.+)\s+(\S+)$/i))) return {verb:"hold", what:m[1], val:m[2]};
+  if ((m = line.match(/^press\s+(.+)$/i))) return {verb:"press", what:m[1]};
+  if ((m = line.match(/^wait\s+(.+)$/i))) return {verb:"wait", val:m[1]};
+  if ((m = line.match(/^(?:see|expect)\s+(.+)$/i))) return {verb:"see", what:m[1]};
+  if ((m = line.match(/^check\s+(\S+)\s*(.*)$/i))) return {verb:"check", what:m[1], val:m[2]};
+  if ((m = line.match(/^type\s+(.+)$/i))) return {verb:"type", val:m[1]};
+  if ((m = line.match(/^(?:mash|play)\s+(.+)$/i))) return {verb:"mash", val:m[1]};
+  if (/^(shot|screenshot)$/i.test(line)) return {verb:"shot"};
+  return {verb:"raw", val:line};
+}
+function stepEditor(root, game) {
+  let rows = [], scan = null, scanKey = "", textMode = false;
+  const empty = {buttons:[], actions:[], texts:[], values:[], scenes:[]};
+  root.innerHTML = `
+    <div class="steptools"><span class="muted stepscan" role="status" aria-live="polite">Pick a game to read its buttons, keys and values.</span>
+      <button type="button" data-st="rescan">Read the game again</button></div>
+    <div class="stepgrid">
+      <div><ol class="steplist"></ol>
+        <div class="stepadd"><button type="button" data-st="add">+ Add a step</button> <button type="button" data-st="text">Edit as text</button></div>
+        <textarea class="steptext" hidden spellcheck="false" aria-label="Steps as text, one a line" placeholder="click Start&#10;hold Right 2&#10;check Player:health == 100"></textarea>
+        <details class="builder"><summary>Let the helper write the steps</summary>
+          <label>What should the test check?<input class="stepgoal" placeholder="open the shop, buy boots, check the coins go down"></label>
+          <button type="button" data-st="help">Write steps</button> <span class="status stephst" role="status" aria-live="polite"></span></details>
+      </div>
+      <div class="gametree" aria-label="The game's scenes, buttons and values"><p class="muted">The game's tree shows here. Click a button, text or value to add a step.</p></div>
+    </div>`;
+  const $r = s => root.querySelector(s);
+  const sc = () => scan || empty;
+  const draw = () => {
+    $r(".steplist").innerHTML = rows.map((r, i) => {
+      const v = stepVerbs[r.verb];
+      if (!v) return `<li class="steprow"><span class="stepn">${i + 1}</span><input value="${esc(r.val)}" data-i="${i}" data-k="val" aria-label="Step ${i + 1}" class="wide"><span class="err" style="font-size:12px">B.M.O can't run this line</span>${rowBtns(i)}</li>`;
+      const list = v.pick ? [...new Set(v.pick(sc()).filter(Boolean))] : [];
+      const whatBox = !v.what ? "" : list.length
+        ? `<select data-i="${i}" data-k="what" aria-label="${esc(v.what)} for step ${i + 1}">${list.includes(r.what) || !r.what ? "" : `<option>${esc(r.what)}</option>`}${list.map(x => `<option${x === r.what ? " selected" : ""}>${esc(x)}</option>`).join("")}</select>`
+        : `<input data-i="${i}" data-k="what" value="${esc(r.what || "")}" placeholder="${esc(v.what)}" aria-label="${esc(v.what)} for step ${i + 1}">`;
+      const valBox = v.val ? `<input data-i="${i}" data-k="val" value="${esc(r.val ?? v.def ?? "")}" placeholder="${esc(v.val)}" aria-label="${esc(v.val)} for step ${i + 1}" class="stepval">` : "";
+      return `<li class="steprow"><span class="stepn">${i + 1}</span><select data-i="${i}" data-k="verb" aria-label="Action for step ${i + 1}">${Object.entries(stepVerbs).map(([k, x]) => `<option value="${k}"${k === r.verb ? " selected" : ""}>${esc(x.label)}</option>`).join("")}</select>${whatBox || "<span></span>"}${valBox || "<span></span>"}${rowBtns(i)}</li>`;
+    }).join("") || `<li class="muted">No steps yet. Add one, click something in the game's tree, or let the helper write them.</li>`;
+  };
+  const rowBtns = i => `<span class="rowbtns"><button type="button" data-st="up" data-i="${i}" aria-label="Move step ${i + 1} up">↑</button><button type="button" data-st="down" data-i="${i}" aria-label="Move step ${i + 1} down">↓</button><button type="button" data-st="del" data-i="${i}" aria-label="Remove step ${i + 1}">✕</button></span>`;
+  const add = r => { rows.push(r); if (textMode) syncText(); else draw(); };
+  const syncText = () => { $r(".steptext").value = rows.map(r => r.verb === "raw" ? r.val : stepLine(r)).join("\n"); };
+  const fromText = t => { rows = t.split("\n").map(stepParse).filter(Boolean); };
+  const tree = () => {
+    const s = sc();
+    if (!scan) return;
+    const node = n => {
+      const bits = [];
+      if (buttonType(n.type)) bits.push(`<button type="button" class="chip" data-add="click" data-what="${esc(n.text || n.name)}">click “${esc(n.text || n.name)}”</button>`);
+      else if (n.text) bits.push(`<button type="button" class="chip" data-add="see" data-what="${esc(n.text)}">see “${esc(n.text)}”</button>`);
+      (n.props || []).forEach(p => bits.push(`<button type="button" class="chip" data-add="check" data-what="${esc(n.name + ":" + p)}">check ${esc(p)}</button>`));
+      return `<li style="margin-left:${n.depth * 14}px"><span class="tn">${esc(n.name)}</span> <span class="muted">${esc(n.type || "")}</span> ${bits.join(" ")}</li>`;
+    };
+    $r(".gametree").innerHTML = `<h4>Keys and actions</h4><div class="chips">${[...s.actions, ...stepKeys.slice(0, 9)].map(a => `<button type="button" class="chip" data-add="press" data-what="${esc(a)}">press ${esc(a)}</button>`).join(" ")}</div>
+      <h4>Scenes</h4>${s.scenes.map(c => `<details${c.main ? " open" : ""}><summary>${esc(c.path.replace("res://", ""))}${c.main ? " <b>(starts first)</b>" : ""}</summary><ul class="tree">${c.nodes.map(node).join("")}</ul></details>`).join("")}`;
+  };
+  const buttonType = t => /Button|CheckBox/.test(t || "");
+  const load = async force => {
+    const g = game(); const key = JSON.stringify(g);
+    if (!force && key === scanKey) return;
+    scanKey = key; const st = $r(".stepscan");
+    if (g.build) { scan = null; st.textContent = "A build can't have to-do steps; pick a repo."; return; }
+    st.textContent = "Reading the game's files…";
+    try {
+      scan = await api(`/api/repos/scan?repo=${encodeURIComponent(g.repo)}&ref=${encodeURIComponent(g.ref)}&path=${encodeURIComponent(g.path)}`);
+      st.textContent = `Read ${scan.scenes.length} ${scan.scenes.length === 1 ? "scene" : "scenes"}: ${scan.buttons.length} buttons, ${scan.actions.length} input actions, ${scan.values.length} values to check.${scan.note ? " (" + scan.note + ")" : ""}`;
+    } catch (err) { scan = null; st.textContent = "Couldn't read the game: " + err.message + " You can still type steps."; }
+    tree(); if (!textMode) draw();
+  };
+  root.addEventListener("change", e => {
+    const i = e.target.dataset.i, k = e.target.dataset.k; if (i === undefined || !k) return;
+    rows[i][k] = e.target.value;
+    if (k === "verb") { rows[i].what = ""; rows[i].val = stepVerbs[rows[i].verb]?.def; draw(); }
+  });
+  root.addEventListener("input", e => { const i = e.target.dataset.i, k = e.target.dataset.k; if (i !== undefined && k && e.target.tagName === "INPUT") rows[i][k] = e.target.value; });
+  root.addEventListener("click", async e => {
+    const b = e.target.closest("button"); if (!b) return;
+    if (b.dataset.add) { add({verb:b.dataset.add, what:b.dataset.what, val:stepVerbs[b.dataset.add].def}); return; }
+    const i = Number(b.dataset.i);
+    switch (b.dataset.st) {
+      case "add": add({verb:"click", what:"", val:""}); break;
+      case "del": rows.splice(i, 1); draw(); break;
+      case "up": if (i > 0) { [rows[i - 1], rows[i]] = [rows[i], rows[i - 1]]; draw(); } break;
+      case "down": if (i < rows.length - 1) { [rows[i + 1], rows[i]] = [rows[i], rows[i + 1]]; draw(); } break;
+      case "rescan": load(true); break;
+      case "text":
+        textMode = !textMode;
+        if (textMode) syncText(); else { fromText($r(".steptext").value); draw(); }
+        $r(".steptext").hidden = !textMode; $r(".steplist").hidden = textMode; b.textContent = textMode ? "Edit as steps" : "Edit as text"; break;
+      case "help": {
+        const st = $r(".stephst"); st.className = "status stephst"; st.textContent = "The helper is reading the game…"; b.disabled = true;
+        try {
+          const g = game();
+          const h = await api("/api/repos/todo-help", {method:"POST", body:JSON.stringify({repo:g.repo, ref:g.ref, path:g.path, goal:$r(".stepgoal").value.trim(), todo:get()})});
+          if (h.todo) { fromText(h.todo); if (textMode) syncText(); else draw(); }
+          st.textContent = `${h.model}: ${h.why || "here are the steps."}` + (h.dropped.length ? ` Left out ${h.dropped.length} ${h.dropped.length === 1 ? "line" : "lines"} B.M.O can't run.` : "") + (h.warnings.length ? " Check: " + h.warnings.join("; ") : "");
+        } catch (err) { st.textContent = err.message; st.className = "status stephst err"; }
+        b.disabled = false; break;
+      }
+    }
+  });
+  const get = () => textMode ? $r(".steptext").value : rows.map(r => r.verb === "raw" ? r.val : stepLine(r)).filter(Boolean).join("\n");
+  draw();
+  return {get, set: t => { fromText(t || ""); textMode ? syncText() : draw(); }, load};
+}
+
 /* ---------- test plans ---------- */
 // A test plan is a preset: which playtests, their settings, hardware.
 // The game (repo, branch, folder or a build) is picked when it runs.
@@ -333,6 +500,8 @@ const planTests = {
   advanced: {n:3, name:"Advanced checks", what:"The masher plus deep checks: broken animations, missing pictures, cut-off text, cramped spots, soft-locks, falling through floors. Also runs the game's own tests from its repo: bmo/playtest.gd, bmo/tests/*.gd and bmo/replays/*.gd."},
   vision: {n:5, name:"A model plays by sight", what:"A game-playing model watches the screen and plays. Give it a goal here, or leave it empty and say what to try when you press Run."},
 };
+const vnum = v => ((v || "").match(/\/videos\/(\d+)/) || [0, 0])[1];
+const clock = sec => { const t = Math.round(sec || 0); return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`; };
 const lastGame = () => { try { return JSON.parse(localStorage.getItem("bmo.lastGame") || "{}"); } catch { return {}; } };
 
 async function plansPage() {
@@ -351,8 +520,9 @@ async function plansPage() {
       <div><label for="rref">Branch</label><input id="rref" placeholder="main"></div>
       <div><label for="rpath">Folder with project.godot</label><input id="rpath" placeholder="(top of repo)"></div>
       <div class="wide"><label for="rbuild">…or an exported Linux build instead</label><input id="rbuild" placeholder="https://forgejo.example/you/game/releases/download/latest/game-linux.zip"></div>
-      <div class="wide" id="rtodow" hidden><label for="rtodo">To-do steps for this game, one a line</label><textarea id="rtodo" spellcheck="false" placeholder="click Start&#10;hold Right 2&#10;check Player:health == 100"></textarea>
-        <p class="muted" style="font-size:12px;margin:4px 0 0" id="rtodonote"></p></div>
+      <fieldset class="wide" id="rtodow" hidden style="border:1px solid var(--line,#ddd);border-radius:8px;padding:8px 12px"><legend><b>Test 2 · To-do list</b>: the steps for this game</legend>
+        <p class="muted" style="font-size:13px;margin:0 0 6px" id="rtodonote"></p>
+        <div id="rsteps"></div></fieldset>
       <div class="wide" id="rgoalw" hidden><label for="rgoal">What should the model try in this game?</label><input id="rgoal" placeholder="get to the door on the right"></div>
       <div class="wide"><button class="primary" type="submit">Run on this game</button> <button type="button" id="rcancel">Cancel</button></div>
     </form>
@@ -377,6 +547,10 @@ async function plansPage() {
             vision: `<div class="wide"><label for="pgoal">Goal (empty = say it on Run)</label><input id="pgoal" placeholder="get to the door on the right"></div>`,
           }[lvl]}</div></div>`).join("")}
       </fieldset>
+      <fieldset class="wide" style="border:0;padding:0;margin:0" id="psendf"><legend>When a run finds something, send the fix list to</legend>
+        <label class="check"><input type="checkbox" class="psend" value="issue"> an issue on the game's repo</label>
+        ${(info && info.fix_targets || []).map(t => `<label class="check"><input type="checkbox" class="psend" value="${esc(t.name)}"> ${esc(t.name)} <span class="muted">(${esc(t.host)})</span></label>`).join("")}
+        ${info && (info.fix_targets || []).length ? "" : `<p class="muted" style="font-size:12px;margin:2px 0">Add places in BMO_FIX_TARGETS (Hermes Studio, UpstreamManager, Mattermost…).</p>`}</fieldset>
       <label class="check wide"><input type="checkbox" id="pwatch"> Let the watch model add a follow-up test${info && info.watch_model ? "" : " (needs BMO_WATCH_MODEL or BMO_REPORT_MODEL)"}</label>
       <details class="wide"><summary>Always the same game? (optional)</summary>
         <p class="muted" style="font-size:13px">Leave these empty for a plan that works on any game. If you fill them in, Run starts with this game picked.</p>
@@ -394,7 +568,7 @@ async function plansPage() {
     <p class="muted" style="margin-top:0">Newest first. Open one for each test's video, checklist, feedback notes with screenshots, and the write-up.</p>
     <div id="pruns"><p class="muted">Loading…</p></div>
   </section>`;
-  let editing = "", plans = [], running = null;
+  let editing = "", plans = [], running = null, fixTargets = [], steps = null;
   Object.keys(planTests).forEach(l => { const c = $("#t_" + l); c.onchange = () => $("#s_" + l).hidden = !c.checked; });
   pickers({repo:"prepo", ref:"pref", path:"ppath", build:"pbuild", demo:true});
   const fill = p => {
@@ -402,6 +576,7 @@ async function plansPage() {
     $("#plformh").textContent = p ? `Change “${p.name}”` : "New test plan"; $("#pnew").hidden = !p;
     const set = (id, v) => { const el = $("#" + id); el.value = v || ""; const pick = $("#" + id + "_pick"); if (pick) { const ok = [...pick.options].some(o => o.value === el.value); pick.value = ok ? el.value : "__other"; el.hidden = ok; } };
     set("pname", p && p.name); set("prepo", p && p.repo); set("pref", p && p.ref); set("ppath", p && p.path); set("pbuild", p && p.build);
+    document.querySelectorAll(".psend").forEach(c => c.checked = !!(p && (p.send_to || []).some(x => x.toLowerCase() === c.value.toLowerCase())));
     $("#pprof").value = (p && p.profile) || "server"; $("#pretry").value = p ? p.retries : 1; $("#pwatch").checked = !!(p && p.watch);
     const t = lvl => p ? p.tests.find(x => x.level === lvl) : null;
     Object.keys(planTests).forEach(l => { $("#t_" + l).checked = p ? !!t(l) : l === "basic"; $("#t_" + l).onchange(); });
@@ -423,7 +598,8 @@ async function plansPage() {
     if ($("#t_vision").checked) tests.push({level:"vision", goal:$("#pgoal").value.trim()});
     const build = $("#pbuild").value.trim();
     const body = {id:editing, name:$("#pname").value.trim(), repo:build ? "" : $("#prepo").value.trim(), ref:build ? "" : $("#pref").value.trim(), path:build ? "" : $("#ppath").value.trim(),
-      build, profile:$("#pprof").value, retries:Number($("#pretry").value) || -1, tests, watch:$("#pwatch").checked};
+      build, profile:$("#pprof").value, retries:Number($("#pretry").value) || -1, tests, watch:$("#pwatch").checked,
+      send_to:[...document.querySelectorAll(".psend:checked")].map(c => c.value)};
     try { await api("/api/plans", {method:"POST", body:JSON.stringify(body)}); st.textContent = editing ? "Saved." : "Saved. Press Run in the list above and pick a game."; fill(null); load(); }
     catch (err) { st.textContent = err.message; st.className = "status err"; }
   };
@@ -435,10 +611,16 @@ async function plansPage() {
     const g = p.repo || p.build ? {repo:p.repo, ref:p.ref, path:p.path, build:p.build} : lastGame();
     ["repo", "ref", "path", "build"].forEach(k => { $("#r" + k).value = g[k] || ""; });
     const todo = p.tests.find(t => t.level === "todo"), vis = p.tests.find(t => t.level === "vision");
-    $("#rtodow").hidden = !todo || !!(todo.todo || "").trim(); $("#rtodo").value = g.todo || "";
-    $("#rtodonote").textContent = todo && todo.helper_goal ? `Leave empty and the helper writes them for: ${todo.helper_goal}` : "This plan's to-do test has no steps, so it needs this game's steps.";
+    $("#rtodow").hidden = !todo || !!(todo.todo || "").trim();
+    $("#rtodonote").textContent = todo && todo.helper_goal ? `This plan has test 2 ticked. Pick the steps, or leave them empty and the helper writes them for: ${todo.helper_goal}` : "This plan has test 2 (to-do list) ticked with no steps of its own, because steps differ per game. Pick them from the game's tree, add rows, or let the helper write them.";
+    const gameNow = () => ({repo:$("#rbuild").value.trim() ? "" : $("#rrepo").value.trim(), ref:$("#rref").value.trim(), path:$("#rpath").value.trim(), build:$("#rbuild").value.trim()});
+    if (!$("#rtodow").hidden) {
+      steps = stepEditor($("#rsteps"), gameNow); steps.set(g.todo || "");
+      ["rrepo", "rref", "rpath", "rbuild"].forEach(id => { const el = $("#" + id); const again = () => setTimeout(() => steps && steps.load(), 600); el.addEventListener("change", again); const pk = $("#" + id + "_pick"); if (pk) pk.addEventListener("change", again); });
+    } else steps = null;
     $("#rgoalw").hidden = !vis || !!vis.goal; $("#rgoal").value = "";
     await pickers({repo:"rrepo", ref:"rref", path:"rpath", build:"rbuild", demo:true});
+    if (steps) { ["rrepo", "rref", "rpath", "rbuild"].forEach(id => { const pk = $("#" + id + "_pick"); if (pk && !pk.dataset.stepl) { pk.dataset.stepl = 1; pk.addEventListener("change", () => setTimeout(() => steps && steps.load(), 800)); } }); setTimeout(() => steps && steps.load(), 800); }
     $("#runbox").scrollIntoView({behavior:"smooth"});
   };
   $("#rcancel").onclick = () => { $("#runbox").hidden = true; running = null; };
@@ -447,7 +629,7 @@ async function plansPage() {
     const st = $("#rst"); st.className = "status"; st.textContent = "Queuing…";
     const build = $("#rbuild").value.trim();
     const o = {repo:build ? "" : $("#rrepo").value.trim(), ref:build ? "" : $("#rref").value.trim(), path:build ? "" : $("#rpath").value.trim(), build,
-      todo:$("#rtodow").hidden ? "" : $("#rtodo").value, goal:$("#rgoalw").hidden ? "" : $("#rgoal").value.trim()};
+      todo:$("#rtodow").hidden || !steps ? "" : steps.get(), goal:$("#rgoalw").hidden ? "" : $("#rgoal").value.trim()};
     try {
       await api(`/api/plans/${running.id}/run`, {method:"POST", body:JSON.stringify(o)});
       try { localStorage.setItem("bmo.lastGame", JSON.stringify({repo:o.repo, ref:o.ref, path:o.path, build:o.build, todo:o.todo})); } catch {}
@@ -464,7 +646,15 @@ async function plansPage() {
       <h3>${esc(planTests[t.level] ? planTests[t.level].name : t.level)} ${badge(t.state)} <span class="muted" style="font-weight:400">${t.found} new ${t.found === 1 ? "note" : "notes"} · <a href="#/runs/${esc(t.run)}">open the run</a></span></h3>
       ${t.error ? `<p class="err" style="font-size:13px">${esc(t.error)}</p>` : ""}
       <div class="ptgrid">
-        <div>${t.video ? `<video controls preload="metadata" src="${esc(t.video)}" aria-label="Video of the ${esc(t.level)} test"></video><a href="${esc(t.video)}" download style="font-size:12px">Download the video</a>` : `<p class="muted">No video${t.state === "skipped" ? " (skipped)" : ""}.</p>`}</div>
+        <div class="vbox" data-run="${esc(t.run)}" data-video="${esc(vnum(t.video))}">${t.video ? `<video controls preload="metadata" src="${esc(t.video)}" aria-label="Video of the ${esc(t.level)} test"></video>
+          <div class="vbar"><button type="button" data-tag>Add a note at this moment</button> <a href="${esc(t.video)}" download style="font-size:12px">Download the video</a></div>
+          <form class="tagf" hidden><p class="muted" style="margin:4px 0">Note at <b class="tagt">0:00</b> (the video pauses; this frame is kept as the screenshot)</p>
+            <label>What's wrong<select class="tkind"></select></label>
+            <label>How bad<select class="tsev"><option value="">Usual for the kind</option><option value="minor">Minor</option><option value="major">Major</option><option value="blocker">Blocker</option></select></label>
+            <label>What happened<input class="ttext" required placeholder="jumped here and fell through the floor"></label>
+            <div><button class="primary" type="submit">Add note</button> <button type="button" data-tagcancel>Cancel</button></div>
+            <p class="status tagst" role="status" aria-live="polite"></p></form>
+          <div class="tags"></div>` : `<p class="muted">No video${t.state === "skipped" ? " (skipped)" : ""}.</p>`}</div>
         <div>
           ${t.steps && t.steps.length ? `<h4>Checklist: ${ok} of ${t.steps.length} passed</h4><ul class="did">${t.steps.map(x => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}
           <h4>Feedback</h4>${fb.length ? `<ul class="notes small">${fb.map(n => `<li><div>${sevBadge(n)} <b>${esc((n.kind || "").replace(/_/g, " "))}</b> ${esc(n.text)}${n.where ? `<div class="muted" style="font-size:12px">${esc(n.where)}</div>` : ""}</div>
@@ -475,7 +665,7 @@ async function plansPage() {
       </div></div>`;
   };
   const load = async () => {
-    const d = await api("/api/plans"); plans = d.plans || []; d.plans = plans; d.runs = d.runs || [];
+    const d = await api("/api/plans"); plans = d.plans || []; d.plans = plans; d.runs = d.runs || []; fixTargets = d.fix_targets || [];
     const waiting = d.runs.filter(r => r.result === "queued").length;
     $("#plinfo").innerHTML = `<span>Right now: <b>${d.busy ? esc(d.busy) : "free to run"}</b></span>${waiting ? `<span>Waiting: <b>${waiting}</b></span>` : ""}<span>Write-ups: <b>${esc(d.report_model || "off")}</b></span><span>To-do helper: <b>${esc(d.helper_model || "off")}</b></span><span>Watcher: <b>${esc(d.watch_model || "code rules only")}</b></span>`;
     $("#plrows").innerHTML = d.plans.length ? d.plans.map(p => `<tr>
@@ -490,16 +680,71 @@ async function plansPage() {
     document.querySelectorAll("[data-edit]").forEach(b => b.onclick = () => fill(plans.find(x => x.id === b.dataset.edit)));
     document.querySelectorAll("[data-del]").forEach(b => b.onclick = async () => { try { await api(`/api/plans/${b.dataset.del}`, {method:"DELETE"}); st.textContent = "Deleted. Its past runs stay below."; load(); } catch (err) { st.textContent = err.message; } });
     const open = new Set([...document.querySelectorAll("#pruns details[open]")].map(x => x.dataset.id));
-    const sig = JSON.stringify(d.runs) + [...open].join();
+    const sig = JSON.stringify(d.runs); // opening a run doesn't redraw (it would wipe a note being typed)
     if (sig === $("#pruns").dataset.sig) return; // don't reload playing videos
     $("#pruns").dataset.sig = sig;
     $("#pruns").innerHTML = d.runs.length ? d.runs.map((f, i) => `<details class="past" data-id="${esc(f.id)}"${open.has(f.id) || (!open.size && i === 0 && f.result !== "queued") ? " open" : ""}><summary><b>${esc(f.name)}</b> on ${esc(f.game || "the plan's game")} · ${esc(ago(f.queued))} · by ${esc(f.by)}${f.why !== "asked" ? " · " + esc(f.why) : ""} · ${badge(f.result)}${f.waiting ? ` <span class="muted">${esc(f.waiting)}</span>` : ""} · ${f.notes} new ${f.notes === 1 ? "note" : "notes"}${f.blockers ? ` (<span class="err">${f.blockers} ${f.blockers === 1 ? "blocker" : "blockers"}</span>)` : ""}${(f.runs || []).length > 1 ? ` · ${f.runs.length} tries` : ""}${f.watch ? ` · watcher: ${esc(f.watch.pick)}` : ""}</summary>
       ${(f.tests || []).map(testBlock).join("")}
       ${f.watch ? `<p><b>Watcher (${esc(f.watch.model)}):</b> ${esc(f.watch.pick)}: ${esc(f.watch.why)}</p>` : ""}
+      ${f.result !== "queued" && f.result !== "running" ? `<div class="fixbar" data-pr="${esc(f.id)}"><b>Fix list:</b>
+        <button type="button" data-fix="show">Show and copy</button>
+        ${f.issue ? `<a class="btn" href="${esc(f.issue)}" target="_blank" rel="noopener">Open the issue</a>` : (f.build || f.game === "demo game" ? "" : `<button type="button" data-fix="issue" title="Opens an issue with the fix list on the game's repo (GitHub, GitLab, Forgejo or Gitea)">Make an issue on the repo</button>`)}
+        ${fixTargets.map(t => `<button type="button" data-fix="${esc(t.name)}" title="Posts the fix list to ${esc(t.host)}">Send to ${esc(t.name)}</button>`).join(" ")}
+        <span class="status fixst" role="status" aria-live="polite">${(f.sent || []).length ? "Sent to " + esc(f.sent.join(", ")) : ""}</span>
+        <div class="fixmd" hidden><textarea readonly spellcheck="false" aria-label="Fix list in Markdown"></textarea><button type="button" data-fix="copy">Copy</button> <a href="/api/plan-runs/${esc(f.id)}/fixes?format=md" download="bmo-fixes-${esc(f.id)}.md">Download .md</a></div></div>` : ""}
       <ul class="did">${(f.log || []).map(x => `<li>${esc(x)}</li>`).join("")}</ul></details>`).join("")
       : `<p class="muted">No plan runs yet.</p>`;
     document.querySelectorAll("#pruns img[data-zoom]").forEach(img => img.onclick = () => { $("#zoomimg").src = img.src; $("#zoomimg").alt = img.alt; $("#zoom").showModal(); });
+    document.querySelectorAll("#pruns details[open] .vbox[data-video]").forEach(b => showTags(b));
   };
+  // Notes people tag on a video: a time, words, and the frame at that time.
+  const noteCache = {};
+  const runNotes = async (run, fresh) => { if (fresh || !noteCache[run]) noteCache[run] = api(`/api/runs/${run}/notes`); return noteCache[run]; };
+  const showTags = async (box, fresh) => {
+    if (!box.dataset.video || box.dataset.video === "0") return;
+    const d = await runNotes(box.dataset.run, fresh).catch(() => null); if (!d) return;
+    const sel = box.querySelector(".tkind"); if (sel && !sel.options.length) sel.innerHTML = d.kinds.map(k => `<option value="${esc(k.name)}">${esc(k.label)}</option>`).join("");
+    const mine = d.notes.filter(n => String(n.video || 0) === box.dataset.video).sort((a, b) => a.video_at - b.video_at);
+    box.querySelector(".tags").innerHTML = mine.length ? `<h4>Tagged in this video</h4><ul class="notes small">${mine.map(n => `<li><div><button type="button" class="seek" data-at="${n.video_at}" aria-label="Go to ${clock(n.video_at)} in the video">▶ ${clock(n.video_at)}</button> <span class="badge sev-${esc(n.severity)}">${esc(n.severity)}</span> <b>${esc(n.kind.replace(/_/g, " "))}</b> ${esc(n.text)}</div>
+      <div>${n.shot ? `<img loading="lazy" alt="Frame at ${clock(n.video_at)} for note ${n.n}" src="/api/runs/${esc(box.dataset.run)}/shots/${n.shot}" data-zoom>` : ""}</div></li>`).join("")}</ul>` : "";
+    box.querySelectorAll("img[data-zoom]").forEach(img => img.onclick = () => { $("#zoomimg").src = img.src; $("#zoomimg").alt = img.alt; $("#zoom").showModal(); });
+  };
+  $("#pruns").addEventListener("toggle", e => { if (e.target.open) e.target.querySelectorAll(".vbox[data-video]").forEach(b => showTags(b)); }, true);
+  $("#pruns").addEventListener("click", async e => {
+    const bar = e.target.closest(".fixbar"), fb = e.target.closest("[data-fix]");
+    if (bar && fb) {
+      const st = bar.querySelector(".fixst"), what = fb.dataset.fix, md = bar.querySelector(".fixmd");
+      st.className = "status fixst";
+      try {
+        if (what === "show") { const l = await api(`/api/plan-runs/${bar.dataset.pr}/fixes`); md.querySelector("textarea").value = l.markdown; md.hidden = !md.hidden; return; }
+        if (what === "copy") { await navigator.clipboard.writeText(md.querySelector("textarea").value); st.textContent = "Copied."; return; }
+        fb.disabled = true; st.textContent = "Sending…";
+        const r = await api(`/api/plan-runs/${bar.dataset.pr}/send`, {method:"POST", body:JSON.stringify({to:what})});
+        st.innerHTML = /^https?:/.test(r.sent) ? `Opened <a href="${esc(r.sent)}" target="_blank" rel="noopener">the issue</a>.` : `Sent to ${esc(r.sent)}.`;
+      } catch (err) { st.textContent = err.message; st.className = "status fixst err"; }
+      finally { fb.disabled = false; }
+      return;
+    }
+    const box = e.target.closest(".vbox"); if (!box) return;
+    const v = box.querySelector("video"), f = box.querySelector(".tagf");
+    if (e.target.matches("[data-tag]")) { v.pause(); await showTags(box); box.querySelector(".tagt").textContent = clock(v.currentTime); f.hidden = false; box.querySelector(".ttext").focus(); }
+    if (e.target.matches("[data-tagcancel]")) f.hidden = true;
+    if (e.target.matches(".seek")) { v.currentTime = Number(e.target.dataset.at); v.pause(); v.scrollIntoView({block:"nearest"}); }
+  });
+  $("#pruns").addEventListener("submit", async e => {
+    const f = e.target.closest(".tagf"); if (!f) return;
+    e.preventDefault();
+    const box = f.closest(".vbox"), v = box.querySelector("video"), st = f.querySelector(".tagst");
+    st.className = "status tagst"; st.textContent = "Saving…";
+    let frame = "";
+    try { const c = document.createElement("canvas"); c.width = v.videoWidth; c.height = v.videoHeight; c.getContext("2d").drawImage(v, 0, 0); frame = c.width ? c.toDataURL("image/png") : ""; } catch {}
+    try {
+      await api(`/api/runs/${box.dataset.run}/notes`, {method:"POST", body:JSON.stringify({kind:f.querySelector(".tkind").value, severity:f.querySelector(".tsev").value,
+        text:f.querySelector(".ttext").value.trim(), video:Number(box.dataset.video), video_at:v.currentTime, frame})});
+      f.querySelector(".ttext").value = ""; f.hidden = true; st.textContent = "";
+      showTags(box, true);
+    } catch (err) { st.textContent = err.message; st.className = "status tagst err"; }
+  });
   fill(null);
   await load().catch(err => $("#plrows").innerHTML = `<tr><td colspan="5" class="err">${esc(err.message)}</td></tr>`);
   timer = setInterval(() => load().catch(() => {}), 5000);
@@ -775,7 +1020,7 @@ async function runPage(id) {
       const list = d.notes.filter(n => n.kind === k.name);
       return `<h3>${esc(label[k.name])} · ${list.length}</h3><ul class="notes">${list.map(n => `<li>
         <div><span class="badge sev-${esc(n.severity)}">${esc(n.severity)}</span>${n.verified ? "" : ` <span class="badge sev-minor" title="From a person or an agent; nobody has seen it again yet">unverified</span>`}${c && isNew.has(n.n) ? ` <span class="badge s-running">new</span>` : ""} ${esc(n.text)}
-          <div class="muted" style="font-size:12px">${n.where ? esc(n.where) + " · " : ""}${esc(n.by)} (${esc(n.source)}) · ${ago(n.at)}</div></div>
+          <div class="muted" style="font-size:12px">${n.video ? `at ${clock(n.video_at)} in <a href="/api/runs/${id}/videos/${n.video}" target="_blank" rel="noopener">video ${n.video}</a> · ` : ""}${n.where ? esc(n.where) + " · " : ""}${esc(n.by)} (${esc(n.source)}) · ${ago(n.at)}</div></div>
         <div>${n.shot ? `<img loading="lazy" alt="Screenshot for note ${n.n}" src="/api/runs/${id}/shots/${n.shot}" data-zoom>` : ""}</div>
         <div style="display:flex;flex-direction:column;gap:6px">${n.verified ? "" : `<button type="button" data-ver="${n.n}">I saw it too</button>`}${n.repro ? `<a class="btn" href="/api/runs/${id}/notes/${n.n}/replay.gd" download title="A GDScript file for the game's bmo/replays/ folder: every playtest plays these inputs back">Replay test</a>` : ""}<button type="button" data-del="${n.n}" aria-label="Remove note ${n.n}">Remove</button></div></li>`).join("")}</ul>`;
     }).join("");

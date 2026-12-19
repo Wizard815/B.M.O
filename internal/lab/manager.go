@@ -60,11 +60,15 @@ type Config struct {
 	GPU               bool     // allow gpu: "nvidia" runs
 	RepoHosts         []string // allowed git hosts; empty = any https host
 	GitToken          string
-	GitHosts          []string // hosts GitToken is sent to
-	ForgeURL          string   // Forgejo, for the repo pick lists (e.g. http://Forgejo:3000)
-	Keep              int      // finished runs kept on disk with screenshots
-	MaxCPUs           float64  // most CPUs one run may ask for
-	MaxMemoryMB       int64    // most memory one run may ask for
+	GitHosts          []string    // hosts GitToken is sent to
+	IssueToken        string      // opens issues with fix lists (default GitToken), same hosts
+	GitLabHosts       []string    // repo hosts that are GitLab (issues go to /api/v4)
+	FixTargets        []FixTarget // where fix lists can be sent (BMO_FIX_TARGETS)
+	DemoDir           string      // the demo game's files, for the step picker
+	ForgeURL          string      // Forgejo, for the repo pick lists (e.g. http://Forgejo:3000)
+	Keep              int         // finished runs kept on disk with screenshots
+	MaxCPUs           float64     // most CPUs one run may ask for
+	MaxMemoryMB       int64       // most memory one run may ask for
 
 	// Keeping runs from slowing the rest of the server.
 	TotalCPUs     float64 // CPU cores all live runs may share; 0 = no budget

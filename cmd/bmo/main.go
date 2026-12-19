@@ -105,6 +105,9 @@ func main() {
 		RepoHosts:        list("BMO_REPO_HOSTS"),
 		GitToken:         env("BMO_GIT_TOKEN", ""),
 		GitHosts:         list("BMO_GIT_TOKEN_HOSTS"),
+		IssueToken:       env("BMO_ISSUE_TOKEN", ""),
+		DemoDir:          env("BMO_DEMO_DIR", "/usr/share/bmo/demo"),
+		GitLabHosts:      append(list("BMO_GITLAB_HOSTS"), "gitlab.com"),
 		ForgeURL:         env("BMO_FORGE_URL", ""),
 		Keep:             envInt("BMO_KEEP_RUNS", 200),
 		MaxCPUs:          envFloat("BMO_RUN_MAX_CPUS", 4),
@@ -120,6 +123,13 @@ func main() {
 		WorkshopGPU:  env("BMO_WORKSHOP_GPU", ""),
 		MaxProjectMB: int64(envInt("BMO_MAX_PROJECT_MB", 2048)),
 	}
+	targets, terr := lab.ParseFixTargets(env("BMO_FIX_TARGETS", ""), func(name string) string {
+		return env("BMO_FIX_KEY_"+strings.ToUpper(strings.NewReplacer("-", "_", ".", "_").Replace(name)), "")
+	})
+	if terr != nil {
+		log.Fatal(terr)
+	}
+	cfg.FixTargets = targets
 	if cfg.UseWorkshop() && cfg.WorkshopKey == "" {
 		log.Fatal("BMO_WORKSHOP_URL is set but BMO_WORKSHOP_KEY isn't: give B.M.O the key Workshop has as WORKSHOP_KEY_BMO (see docs/workshop.md)")
 	}

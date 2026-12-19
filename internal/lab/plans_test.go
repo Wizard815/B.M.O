@@ -1,15 +1,19 @@
 package lab
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/wizard815/bmo/internal/store"
 )
 
 // fakeChat is a chat model server; answer gets the model, the system
@@ -119,6 +123,7 @@ func TestLab_PlanChecks(t *testing.T) {
 		{Name: "bad ref", Ref: "--upload-pack=x"},
 		{Name: "too many", Tests: make([]PlaytestRequest, 7)},
 		{Name: "build todo", Build: "https://example.com/game.zip", Tests: []PlaytestRequest{{Level: "todo", Todo: "click Start"}}},
+		{Name: "send nowhere", SendTo: []string{"nowhere"}},
 	}
 	for _, p := range bad {
 		if _, err := m.SavePlan(p); err == nil {
@@ -303,5 +308,46 @@ func TestLab_PlanIsAPresetAndRunPicksTheGame(t *testing.T) {
 	}
 	if _, err := m.RunPlan("helper", RunOptions{}); err != nil {
 		t.Fatalf("a helper goal stands in for steps: %v", err)
+	}
+}
+
+func TestLab_NoteTaggedOnAVideoKeepsTheTimeAndFrame(t *testing.T) {
+	m, _, h := setup(t, Config{})
+	id := startRun(t, m)
+	_ = os.MkdirAll(filepath.Dir(m.VideoPath(id, 1)), 0o755)
+	if err := os.WriteFile(m.VideoPath(id, 1), []byte("mp4"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	do := func(body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("POST", "/api/runs/"+id+"/notes", strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer secret-token")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	png := base64.StdEncoding.EncodeToString(append([]byte("\x89PNG\r\n\x1a\n"), make([]byte, 64)...))
+	if rec := do(`{"kind":"glitch","text":"x","video":9,"video_at":3}`); rec.Code != 400 {
+		t.Fatalf("a video the run doesn't have: %d", rec.Code)
+	}
+	if rec := do(`{"kind":"glitch","text":"x","video":1,"video_at":3,"frame":"` + base64.StdEncoding.EncodeToString([]byte("<svg/>")) + `"}`); rec.Code != 400 {
+		t.Fatalf("a frame that isn't a PNG: %d", rec.Code)
+	}
+	rec := do(`{"kind":"glitch","text":"fell through the floor","video":1,"video_at":32.04,"frame":"data:image/png;base64,` + png + `"}`)
+	var kept store.Note
+	_ = json.Unmarshal(rec.Body.Bytes(), &kept)
+	if rec.Code != 200 || kept.Video != 1 || kept.VideoAt != 32 || kept.Shot == 0 {
+		t.Fatalf("note: %d %s", rec.Code, rec.Body.String())
+	}
+	if b, _ := os.ReadFile(m.ShotPath(id, kept.Shot)); !strings.HasPrefix(string(b), "\x89PNG") {
+		t.Fatal("the frame should be kept as the note's screenshot")
+	}
+	notes, _ := m.db.Notes(id)
+	if len(notes) != 1 || notes[0].VideoAt != 32 || notes[0].Video != 1 {
+		t.Fatalf("stored: %+v", notes)
+	}
+	c := &mcpClient{t: t, h: h, token: "secret-token"}
+	c.rpc("initialize", map[string]any{"clientInfo": map[string]string{"name": "hermes"}})
+	if r := c.call("bmo_feedback", map[string]any{"run_id": id}); !strings.Contains(r.Content[0].Text, "tagged at 0:32 in video") || !strings.Contains(r.Content[0].Text, "/shots/") {
+		t.Fatalf("agents should see the time and the frame: %s", r.Content[0].Text)
 	}
 }

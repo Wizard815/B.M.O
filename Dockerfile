@@ -19,6 +19,8 @@ RUN apk add --no-cache ca-certificates tzdata \
  && chmod 700 /run/bmo-docker
 COPY --from=build /out/bmo /usr/local/bin/bmo
 COPY deploy/entrypoint.sh /usr/local/bin/bmo-entrypoint
+# The demo game's files, so the step picker can read it (it runs in the runner).
+COPY runner/demo /usr/share/bmo/demo
 USER rootless
 ENV BMO_DATA=/data \
     XDG_RUNTIME_DIR=/run/bmo-docker \

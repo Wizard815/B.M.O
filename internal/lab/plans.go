@@ -44,6 +44,9 @@ type Plan struct {
 
 	Retries int  `json:"retries"` // reruns when the lab broke (0 to 3, default 1)
 	Watch   bool `json:"watch"`   // let the watch model pick a follow-up
+	// SendTo: where the fix list goes after a plan run that found
+	// something: "issue" (the game's repo) or BMO_FIX_TARGETS names.
+	SendTo []string `json:"send_to,omitempty"`
 
 	LastAt time.Time `json:"last_at"`
 	Last   string    `json:"last"` // the last plan run's result
@@ -89,6 +92,8 @@ type PlanRun struct {
 	Log      []string   `json:"log"` // what the watcher did, in plain words
 	Watch    *WatchPick `json:"watch,omitempty"`
 	FollowUp string     `json:"follow_up,omitempty"` // the follow-up plan run's id
+	Issue    string     `json:"issue,omitempty"`     // the issue its fix list opened
+	Sent     []string   `json:"sent,omitempty"`      // where its fix list went
 
 	tests []PlaytestRequest
 	depth int
@@ -165,6 +170,14 @@ func (m *Manager) checkPlan(s *Plan) error {
 		if s.Build != "" && !buildLevels[s.Tests[i].Level] {
 			return fmt.Errorf("test %d: an exported build can have the basic or vision playtest only", i+1)
 		}
+	}
+	for _, t := range s.SendTo {
+		if _, ok := m.fixTarget(t); !ok && !strings.EqualFold(t, "issue") {
+			return fmt.Errorf("send the fix list to %q: no such target (issue, or a name in BMO_FIX_TARGETS)", t)
+		}
+	}
+	if len(s.SendTo) > 5 {
+		return fmt.Errorf("send the fix list to 5 places at most")
 	}
 	if s.Retries == 0 {
 		s.Retries = 1
@@ -473,6 +486,7 @@ func (m *Manager) work(ctx context.Context, f PlanRun) {
 	}
 	f.Waiting = ""
 	f = m.fire(ctx, p, f)
+	m.autoSend(ctx, p, f)
 	m.setPlan(p.ID, func(x *Plan) { x.LastAt, x.Last = time.Now(), f.Result })
 }
 

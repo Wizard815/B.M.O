@@ -39,7 +39,8 @@ WORKSHOP_LIMITS_BMO=cpus=4,memory_mb=8192,minutes=20,runs=3,workspaces=3,hours=2
 `runs` and `workspaces` should be at least `BMO_MAX_RUNS`. `cpus` and
 `memory_mb` should cover the biggest profile you use (`BMO_RUN_MAX_CPUS`,
 `BMO_RUN_MAX_MEMORY_MB`). `hours` must be longer than `BMO_MAX_LIFE` plus 15
-minutes. GPU runs: add `gpus=p4` here and set `BMO_WORKSHOP_GPU=p4` in B.M.O.
+minutes. GPU runs: give `bmo` the cards here (e.g. `gpus=p4,mi50`); B.M.O asks for
+them in `BMO_GPU_ORDER` ([gpu.md](gpu.md)).
 
 In B.M.O's `.env`:
 
@@ -72,6 +73,17 @@ Runs have no network at all: B.M.O clones the repo itself and copies it in,
 and Workshop reaches the runner's ports through exec, not a network. A game
 that needs the internet during a test won't get it. In the standalone setup
 (`docker-compose.standalone.yml`) runs still reach the network.
+
+## What B.M.O uses of Workshop's GPUs
+
+- Request: `gpu` (`"auto"`, `"none"`, or a choice like `"p4"` or
+  `"codebox/mi50"`), `gpu_order` (a list, with `"auto"`), `cpu_node`.
+- Run: `gpu` (the kind it got, on the run or in its `spec`; empty = CPU),
+  `gpu_reason`, `node`.
+- `GET /api/gpus`: `{"gpus":[{"kind","node","where","free","why",...}]}`.
+  Optional; a 404 is fine.
+
+All these names sit in one block at the top of `internal/lab/workshop.go`.
 
 ## Seeing B.M.O runs elsewhere
 

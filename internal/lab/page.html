@@ -174,6 +174,14 @@ function dur(a, b) {
   return s < 90 ? Math.round(s) + " s" : Math.round(s/60) + " min";
 }
 const fmt = (v, d=0) => (v || v === 0) && isFinite(v) && v !== 0 ? Number(v).toFixed(d) : "–";
+const place = r => { const k = r.gpu || "CPU"; return r.node && !k.startsWith(r.node + "/") ? r.node + "/" + k : k; };
+function gpuOptions(info) {
+  if (info && info.gpu_order && info.gpu_order.length) {
+    return `<option value="">CPU first, GPU if needed</option><option value="cpu">CPU only</option><option value="gpu">First free GPU (${esc(info.gpu_order.join(", "))})</option>` +
+      info.gpu_order.map(c => { const g = (info.gpus || []).find(x => x.kind === c.split("/").pop()); return `<option value="${esc(c)}">GPU: ${esc(c)}${g ? (g.free ? " (free)" : " (busy)") : ""}</option>`; }).join("");
+  }
+  return `<option value="">CPU (software)</option>${info && info.gpu ? `<option value="gpu">NVIDIA GPU</option>` : ""}`;
+}
 const hw = r => (r.profile && r.profile !== "custom" ? r.profile + ": " : "") + `${r.cpus} cores, ${(r.memory_mb/1024).toFixed(1)} GB` + (r.fps_cap ? `, ${r.fps_cap} FPS cap` : "");
 const badge = s => `<span class="badge s-${esc(s)}">${esc(s)}</span>`;
 
@@ -218,7 +226,7 @@ async function listPage() {
       <div class="wide bd" hidden><label for="bfile">…or upload it</label><input id="bfile" type="file" accept=".zip,.tgz,.tar.gz,application/zip,application/gzip"></div>
       <div class="bd" hidden><label for="bexe">Program (found by itself)</label><input id="bexe" placeholder="Game.x86_64"></div>
       <div class="bd" hidden><label for="bargs">Extra options (space between)</label><input id="bargs" placeholder="-skipintro"></div>
-      <div><label for="gpu">Renderer</label><select id="gpu"><option value="">CPU (software)</option>${info && info.gpu ? `<option value="nvidia">NVIDIA GPU</option>` : ""}</select></div>
+      <div><label for="gpu">GPU</label><select id="gpu">${gpuOptions(info)}</select></div>
       <div><label for="prof">Hardware</label><select id="prof">${(info ? info.profiles : []).map(p => `<option value="${esc(p.name)}">${esc(p.name)} (${esc(p.cpus)} cores, ${Math.round(p.memory_mb/1024*10)/10} GB)</option>`).join("")}</select></div>
       <div><label for="pt0">Playtest right away</label><select id="pt0"><option value="">No</option><option value="basic">Button masher</option><option value="advanced" selected>Advanced checks</option></select></div>
       <p class="bd muted" hidden style="font-size:13px;grid-column:1/-1;margin:0">B.M.O plays a build from outside, like a person: keys, mouse, screenshots and the game's log. Button masher, an agent and the vision playtest work; to-do lists and advanced checks need a Godot project. The build must be a Linux export.</p>
@@ -270,7 +278,7 @@ async function listPage() {
   const load = async () => {
     const {runs} = await api("/api/runs");
     $("#rows").innerHTML = runs.length ? runs.map(r => `<tr class="rowlink" data-id="${esc(r.id)}" tabindex="0">
-      <td><a href="#/runs/${esc(r.id)}">${esc(r.label)}</a><div class="muted" style="font-size:12px">${esc(r.id)} · ${esc(hw(r))}${r.gpu ? " · GPU" : ""}</div></td>
+      <td><a href="#/runs/${esc(r.id)}">${esc(r.label)}</a><div class="muted" style="font-size:12px">${esc(r.id)} · ${esc(hw(r))}${r.gpu ? " · GPU " + esc(place(r)) : (r.node ? " · " + esc(r.node) : "")}${r.moved ? " · moved" : ""}</div></td>
       <td>${badge(r.status)}${r.status === "starting" ? `<div class="muted" style="font-size:12px">${esc(r.phase)}</div>` : ""}</td>
       <td>${esc(r.by)}</td>
       <td class="num">${fmt(r.avg_fps)} / ${fmt(r.min_fps)}</td>
@@ -1049,8 +1057,10 @@ async function runPage(id) {
       ${["queued","starting","running"].includes(r.status) ? `<button class="danger" id="stop">Stop run</button>` : ""}</div>
       <p class="kv" style="margin:10px 0 0"><span>Run <b>${esc(r.id)}</b></span><span>Started by <b>${esc(r.by)}</b></span>
       <span>${isBuildRun(r) ? "Build" : "Project"} <b>${r.repo ? esc(r.repo) + (r.ref ? " @ " + esc(r.ref) : "") : (isBuildRun(r) ? "uploaded" : "demo game")}</b>${r.path ? " / " + esc(r.path) : ""}</span>
-      <span>Renderer <b>${r.gpu === "nvidia" ? "NVIDIA GPU" : "CPU (software, frame rates are not real-world)"}</b></span><span>Hardware <b>${esc(hw(r))}</b></span><span>${isBuildRun(r) ? "Engine" : "Godot"} <b>${esc(r.godot)}</b></span>
+      <span>On <b>${esc(place(r))}</b>${r.gpu_reason ? ` <span class="muted">(${esc(r.gpu_reason)})</span>` : ""}</span>
+      <span>Renderer <b>${r.renderer ? esc(r.renderer) : (r.gpu ? "not known yet" : "CPU (software, frame rates are not real-world)")}</b>${/Compatibility|^OpenGL/.test(r.renderer || "") ? ` <span class="warn">OpenGL: draws on the CPU even on a GPU</span>` : ""}</span><span>Hardware <b>${esc(hw(r))}</b></span><span>${isBuildRun(r) ? "Engine" : "Godot"} <b>${esc(r.godot)}</b></span>
       <span>Length <b>${dur(r.started, r.ended)}</b></span></p>
+      ${r.moved || r.gpu_note ? `<p class="muted" style="margin:10px 0 0">${esc(r.moved || r.gpu_note)}${r.moved && r.gpu_note && r.gpu_note !== r.moved ? " · " + esc(r.gpu_note) : ""}</p>` : ""}
       ${r.error ? `<p class="err" role="alert" style="margin:10px 0 0">${esc(r.error)}</p>` : (r.status === "done" && r.phase && r.phase !== "ready" ? `<p class="muted" style="margin:10px 0 0">${esc(r.phase)}</p>` : "")}`;
     document.querySelectorAll('[data-level="todo"],[data-level="advanced"]').forEach(btn => {
       btn.disabled = isBuildRun(r);

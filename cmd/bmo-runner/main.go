@@ -86,6 +86,11 @@ func main() {
 				fail("B.M.O didn't copy the project in within 30 minutes")
 				return
 			}
+			// The go-ahead file carries settings for the GPU Workshop picked.
+			for k, v := range runner.GoEnv(filepath.Join(work, ".bmo-go")) {
+				_ = os.Setenv(k, v)
+				w.Note("runner", "GPU setting "+k+"="+v)
+			}
 		}
 		root := filepath.Join(work, "project")
 		if buildMode {

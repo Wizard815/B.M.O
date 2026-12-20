@@ -243,7 +243,10 @@ type runView struct {
 	By        string  `json:"started_by"`
 	Repo      string  `json:"repo,omitempty"`
 	Ref       string  `json:"ref,omitempty"`
-	GPU       string  `json:"renderer"`
+	GPU       string  `json:"gpu"` // "cpu", a kind, or node/kind
+	Renderer  string  `json:"renderer"`
+	GPUReason string  `json:"gpu_reason,omitempty"`
+	Moved     string  `json:"moved,omitempty"`
 	Errors    int     `json:"errors"`
 	Warnings  int     `json:"warnings"`
 	Steps     int     `json:"steps"`
@@ -254,12 +257,67 @@ type runView struct {
 }
 
 func (s *MCPServer) view(r store.Run) runView {
-	gpu := "cpu (software rendering)"
-	if r.GPU == "nvidia" {
-		gpu = "nvidia gpu"
-	}
-	return runView{ID: r.ID, Label: r.Label, State: r.Status, Phase: r.Phase, Error: r.Error, By: r.By, Repo: r.Repo, Ref: r.Ref, GPU: gpu,
+	return runView{ID: r.ID, Label: r.Label, State: r.Status, Phase: r.Phase, Error: r.Error, By: r.By, Repo: r.Repo, Ref: r.Ref,
+		GPU: strings.ToLower(where(r)), Renderer: rendererText(r), GPUReason: r.GPUReason, Moved: r.Moved,
 		Errors: r.Errors, Warnings: r.Warnings, Steps: r.Steps, AvgFPS: round1(r.AvgFPS), MinFPS: round1(r.MinFPS), Hardware: hardware(r), Dashboard: s.dashLink(r.ID)}
+}
+
+// rendererText is what Godot draws with, from its log, or a guess until
+// the game has started.
+func rendererText(r store.Run) string {
+	if r.Renderer != "" {
+		return r.Renderer
+	}
+	if r.GPU == "" {
+		return "cpu (software rendering; Godot hasn't said yet)"
+	}
+	return "not known yet (the game hasn't started)"
+}
+
+// gpuReport is the GPU part of bmo_run_report.
+func gpuReport(r store.Run, rule GPURule) (map[string]any, []string) {
+	g := map[string]any{"gpu": strings.ToLower(where(r)), "renderer": rendererText(r), "gpu_reason": r.GPUReason}
+	if r.Node != "" {
+		g["node"] = r.Node
+	}
+	mode := r.GPUMode
+	switch mode {
+	case "":
+		mode = "cpu first"
+		if r.GPUOrder != "" {
+			mode += ", then the first free GPU of " + r.GPUOrder
+		}
+	case "auto":
+		mode = "first free GPU of " + r.GPUOrder
+	}
+	g["asked"] = mode
+	esc := map[string]any{}
+	if r.Moved != "" {
+		esc["moved"] = r.Moved
+		esc["moved_at"] = r.MovedAt
+	}
+	if r.GPUNote != "" {
+		esc["last"] = r.GPUNote
+	}
+	if r.GPUMode == "" && r.GPUOrder != "" && r.Moved == "" {
+		esc["rule"] = fmt.Sprintf("moves once the game has run %s, if over the next %s it averages %g%% or more of its cores or under %g FPS", rule.Settle, rule.Window, rule.MaxedShare*100, rule.MinFPS)
+	}
+	if len(esc) > 0 {
+		g["escalation"] = esc
+	}
+	var hints []string
+	if isCompat(r.Renderer) {
+		hints = append(hints, compatHint)
+	} else if r.GPU != "" && isSoftware(r.Renderer) {
+		hints = append(hints, "The run is on "+where(r)+" but Godot drew with "+r.Renderer+": the card isn't reaching the run (see docs/gpu.md).")
+	}
+	if gpuVendor(r.GPU) == "nvidia" {
+		hints = append(hints, "Godot on the NVIDIA P4 is untested in B.M.O; trust the renderer line, not the GPU name.")
+	}
+	if r.GPU == "" {
+		hints = append(hints, "Frame rates on the CPU come from software rendering and are much lower than on a real graphics card.")
+	}
+	return g, hints
 }
 
 func hardware(r store.Run) string {
@@ -322,8 +380,16 @@ func (s *MCPServer) call(ctx context.Context, ss *session, name string, rawArgs 
 				return errResult("args must be a list of strings")
 			}
 		}
+		var order []string
+		if raw, ok := args["gpu_order"]; ok {
+			if json.Unmarshal(raw, &order) != nil {
+				var one string
+				_ = json.Unmarshal(raw, &one)
+				order = splitList(one)
+			}
+		}
 		r, err := s.M.Start(StartRequest{Repo: getStr("repo"), Ref: getStr("ref"), Path: getStr("path"), Label: getStr("label"), GPU: getStr("gpu"), By: ss.client,
-			Profile: getStr("profile"), CPUs: cpus, MemoryMB: mem, FPSCap: fpsCap, Playtest: pt,
+			Profile: getStr("profile"), CPUs: cpus, MemoryMB: mem, FPSCap: fpsCap, Playtest: pt, GPUOrder: order, CPUNode: getStr("cpu_node"),
 			Build: getStr("build"), Exe: getStr("exe"), Args: gameArgs})
 		if err != nil {
 			return errResult("%v", err)
@@ -575,8 +641,14 @@ func (s *MCPServer) report(id string) json.RawMessage {
 	for _, k := range names {
 		calls = append(calls, fmt.Sprintf("%s x%d", k, tools[k]))
 	}
+	gpu, hints := gpuReport(r, s.M.cfg.GPURule)
 	return textResult(map[string]any{
 		"run":        s.view(r),
+		"gpu":        gpu["gpu"],
+		"renderer":   gpu["renderer"],
+		"gpu_reason": gpu["gpu_reason"],
+		"gpu_detail": gpu,
+		"hints":      hints,
 		"frame_rate": map[string]any{"avg_fps": round1(r.AvgFPS), "min_fps": round1(r.MinFPS), "slowest_process_ms": round1(r.MaxProcMS), "samples": r.Samples, "note": "from the B.M.O probe, twice a second while the game runs; the first second of each launch is left out"},
 		"cpu_and_memory": map[string]any{"limit_cores": r.CPUs, "avg_cores": round1(r.AvgCores), "peak_cores": round1(r.MaxCores),
 			"limit_mb": r.MemoryMB, "peak_mb": round1(r.MaxMemMB), "note": "the whole run container (Godot, its virtual screen and the MCP bridge), read every 2 s"},

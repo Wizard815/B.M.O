@@ -84,7 +84,7 @@ with no repo to try the demo game. Then connect an agent: see
 - [docs/builds.md](docs/builds.md): any engine: exported Linux builds from Unity, Unreal or Godot
 - [docs/agents.md](docs/agents.md): connect Hermes, Claude Code, Studio and Forgejo CI
 - [docs/config.md](docs/config.md): every `BMO_*` setting
-- [docs/gpu.md](docs/gpu.md): real frame rates on the NVIDIA P4
+- [docs/gpu.md](docs/gpu.md): GPU runs (P4, MI50 #2) and moving from the CPU
 - [docs/api.md](docs/api.md): the HTTP API (for Overseer)
 
 ## Frame rates

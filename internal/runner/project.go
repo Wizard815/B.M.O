@@ -140,3 +140,23 @@ func UsesCSharp(projectDir string) bool {
 	b, err := os.ReadFile(filepath.Join(projectDir, "project.godot"))
 	return err == nil && strings.Contains(string(b), "\n[dotnet]")
 }
+
+// goEnvKeys are the settings B.M.O may pass in the go-ahead file.
+var goEnvKeys = map[string]bool{"MESA_VK_WSI_DEBUG": true, "BMO_GPU_KIND": true}
+
+// GoEnv reads KEY=VALUE lines from B.M.O's go-ahead file. Only the keys in
+// goEnvKeys count; anything else is ignored.
+func GoEnv(path string) map[string]string {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	out := map[string]string{}
+	for _, l := range strings.Split(string(b), "\n") {
+		k, v, ok := strings.Cut(strings.TrimSpace(l), "=")
+		if ok && goEnvKeys[k] && len(v) < 100 {
+			out[k] = v
+		}
+	}
+	return out
+}

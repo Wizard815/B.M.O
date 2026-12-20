@@ -108,6 +108,7 @@ func (w *Web) Handler() http.Handler {
 			"active": len(w.M.ActiveIDs()), "gpu": w.Cfg.GPU, "max_life": w.Cfg.MaxLife.String(), "idle_life": w.Cfg.IdleLife.String(),
 			"mcp_url": strings.TrimRight(w.Cfg.PublicURL, "/") + "/mcp", "tools": len(AgentTools(w.M.RuntimeTools())),
 			"profiles": w.M.Profiles(), "budget": w.M.Budget(), "watch_model": w.M.cfg.WatchModel, "report_model": w.M.cfg.ReportModel, "helper_model": w.M.cfg.HelperModel, "repo_sources": w.M.RepoSources(), "fix_targets": w.M.FixTargets(),
+			"gpu_order": w.M.cfg.GPUOrder, "cpu_node": w.Cfg.CPUNode, "gpus": w.M.GPUList(r.Context()),
 		})
 	}))
 	mux.HandleFunc("GET /api/runs", w.need("read", func(rw http.ResponseWriter, r *http.Request) {

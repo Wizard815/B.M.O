@@ -15,10 +15,10 @@ B.M.O's own tools:
 
 | Tool | What it does |
 | --- | --- |
-| `bmo_start_run` | Clone `repo` at `ref` (or use the demo game), start a run, wait until it's ready. Optional `path` (folder with `project.godot`), `label`, `gpu: "nvidia"`, and weaker-hardware limits: `profile`, `cpus`, `memory_mb`, `fps_cap` |
+| `bmo_start_run` | Clone `repo` at `ref` (or use the demo game), start a run, wait until it's ready. Optional `path` (folder with `project.godot`), `label`, `gpu`, `gpu_order`, `cpu_node` (see GPUs below), and weaker-hardware limits: `profile`, `cpus`, `memory_mb`, `fps_cap` |
 | `bmo_list_runs` | Recent runs with state, errors and frame rate |
 | `bmo_use_run` | Switch to another live run, e.g. one you started on the dashboard |
-| `bmo_run_report` | Errors and warnings from the logs, frame rate, CPU cores and memory used (average and peak against the limits), failed calls, screenshot links |
+| `bmo_run_report` | GPU (`gpu`, `renderer`, `gpu_reason`, and whether the run moved), errors and warnings from the logs, frame rate, CPU cores and memory used (average and peak against the limits), failed calls, screenshot links |
 | `bmo_playtest` | Run B.M.O's playtest bot: `level` basic (press every button, mash keys), todo (a to-do list), advanced (plus a preset test, animation, looks, movement and health checks). Both run the game's `bmo/playtest.gd`, `bmo/tests/*.gd` and `bmo/replays/*.gd`. Takes `preset` (auto, menus, platformer, topdown, 3d, none) and `rounds` (1-5). See [playtest.md](playtest.md) |
 | `bmo_template` | Starter files: todo, game_test, bmo_events, agent, vision_goals ([tests-guide.md](tests-guide.md)) |
 | `bmo_vision_models` | The models the vision playtest can use (level `vision`: a model such as Lumine2 plays by sight, [vision.md](vision.md)) |
@@ -58,6 +58,23 @@ A typical test:
 
 Edits made with the scene tools change only the run's copy of the project.
 Commit real changes to the repo, then start a new run.
+
+## GPUs
+
+A run starts on the CPU. If the game keeps the CPU maxed or runs under 30
+FPS, B.M.O moves it to the first free GPU (P4 first, then MI50 #2, unless
+`gpu_order` says otherwise). The run id stays the same and the game is
+started again there. If no GPU is free, it stays on the CPU and the report
+says so.
+
+- `gpu: "cpu"`: never a GPU.
+- `gpu: "gpu"`: the first free GPU now, the CPU if none is free.
+- `gpu: "p4"`, `"mi50"` or `"codebox/mi50"`: that GPU (`machine/kind`).
+- `gpu_order: ["mi50", "p4"]`: try these, in this order.
+
+`bmo_run_report` shows what Godot draws with (`renderer`). Games on the
+Compatibility (OpenGL) renderer draw on the CPU even on a GPU. Details in
+[gpu.md](gpu.md).
 
 ## Testing on weaker hardware
 

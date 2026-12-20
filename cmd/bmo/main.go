@@ -59,6 +59,7 @@ func list(k string) []string {
 }
 
 func main() {
+	var err error
 	cpus, _ := strconv.ParseFloat(env("BMO_RUN_CPUS", "2"), 64)
 	pass, _ := strconv.ParseFloat(env("BMO_CHALLENGE_PASS", "0.3"), 64)
 	// BMO_VISION_REPORT_MODEL is the older name, from when only level 5 had a write-up.
@@ -120,8 +121,21 @@ func main() {
 
 		WorkshopURL:  env("BMO_WORKSHOP_URL", ""),
 		WorkshopKey:  env("BMO_WORKSHOP_KEY", ""),
-		WorkshopGPU:  env("BMO_WORKSHOP_GPU", ""),
 		MaxProjectMB: int64(envInt("BMO_MAX_PROJECT_MB", 2048)),
+		CPUNode:      strings.ToLower(env("BMO_CPU_NODE", "")),
+		GPURule: lab.GPURule{
+			Settle:     envDur("BMO_GPU_SETTLE", 20*time.Second),
+			Window:     envDur("BMO_GPU_WINDOW", 30*time.Second),
+			Retry:      envDur("BMO_GPU_RETRY", 2*time.Minute),
+			MinFPS:     envFloat("BMO_GPU_MIN_FPS", 30),
+			MaxedShare: envFloat("BMO_GPU_MAXED", 0.9),
+		},
+	}
+	// The GPU order. BMO_WORKSHOP_GPU (one kind, before BMO_GPU_ORDER) still
+	// works when BMO_GPU_ORDER isn't set.
+	order := env("BMO_GPU_ORDER", env("BMO_WORKSHOP_GPU", "p4,mi50"))
+	if cfg.GPUOrder, err = lab.ParseOrder(order); err != nil {
+		log.Fatalf("BMO_GPU_ORDER: %v", err)
 	}
 	targets, terr := lab.ParseFixTargets(env("BMO_FIX_TARGETS", ""), func(name string) string {
 		return env("BMO_FIX_KEY_"+strings.ToUpper(strings.NewReplacer("-", "_", ".", "_").Replace(name)), "")

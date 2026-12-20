@@ -33,7 +33,7 @@ Testing your own game: write playtest scripts in the game's bmo/tests/*.gd (the 
 
 Playtesting: bmo_playtest runs B.M.O's playtest bot (level basic: start the game, press every button, mash keys; todo: a to-do list of steps; advanced: basic plus animation, picture, text, movement and health checks and the game's own bmo/playtest.gd). Then play the game yourself like a first-time player and file what a playtester would say with bmo_note: cramped spots, things that look bad, dying too fast, glitches, buttons or controls that don't work, broken animations (hands, rigs), numbers that don't add up (health, damage), lag. bmo_feedback lists every note on the run. The playtest prompt has the full brief.
 
-projectPath is always the run's project, so leave it out. Every runtime tool takes an optional run_id; without it the call goes to your current run. Frame rates come from software rendering unless the run was started with gpu: "nvidia". To test a weaker machine, start the run with profile (laptop, low-end, potato) or cpus and memory_mb, and fps_cap to lock the frame rate. Runs are capped at the lab's default frame rate (usually 60) unless you pass fps_cap: -1. The lab shares the server with other work: if a start is refused because the server is busy or the lab's CPU budget is used up, pick a smaller profile, stop a finished run, or try again later.`
+projectPath is always the run's project, so leave it out. Every runtime tool takes an optional run_id; without it the call goes to your current run. GPU: a run starts on the CPU (software rendering). If the game keeps the CPU maxed or runs under 30 FPS, B.M.O moves it to the first free GPU by itself (same run id; the game is started again there) or says no GPU was free. gpu: "cpu" never uses a GPU; gpu: "gpu" takes the first free GPU now; gpu: "p4" or "codebox/mi50" asks for one. bmo_run_report shows the GPU, what Godot draws with (renderer) and why. Games on the Compatibility (OpenGL) renderer still draw on the CPU even on a GPU. To test a weaker machine, start the run with profile (laptop, low-end, potato) or cpus and memory_mb, and fps_cap to lock the frame rate. Runs are capped at the lab's default frame rate (usually 60) unless you pass fps_cap: -1. The lab shares the server with other work: if a start is refused because the server is busy or the lab's CPU budget is used up, pick a smaller profile, stop a finished run, or try again later.`
 
 func kindList() []string {
 	out := make([]string, len(NoteKinds))
@@ -134,7 +134,12 @@ func LabTools() []mcp.Tool {
 				"build": str("An exported Linux game instead of a Godot project: a link to its .zip or .tar.gz (e.g. a Forgejo release download), \"upload:<id>\" from POST /api/builds, or \"repo\" when repo holds the export. Any engine."),
 				"exe":   str("For build: the program to start, inside the build (e.g. Game.x86_64 or Game.sh). Found by itself when left out."),
 				"args":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "For build: extra command-line options for the game, e.g. [\"-skipintro\"]."},
-				"gpu":   map[string]any{"type": "string", "enum": []string{"", "nvidia"}, "description": "Leave empty for CPU rendering (fine for checking behaviour). \"nvidia\" renders on the NVIDIA P4 for real frame rates, when the lab has it turned on."},
+				"gpu": str("Leave empty to start on the CPU and move to the first free GPU if the game maxes the CPU or runs too slowly. " +
+					"\"cpu\": never a GPU. \"gpu\" (or \"auto\"): the first free GPU now, the CPU if none is free. " +
+					"A choice: a GPU kind (\"p4\", \"mi50\") or machine/kind (\"codebox/mi50\", \"codebox/cpu\")."),
+				"gpu_order": map[string]any{"type": "array", "items": map[string]any{"type": "string"},
+					"description": "GPU choices to try, in order, e.g. [\"p4\", \"mi50\"]. Leave out for the lab's order (BMO_GPU_ORDER)."},
+				"cpu_node": str("Machine for the CPU part of the run, e.g. \"codebox\". Leave out for the default."),
 				"profile": map[string]any{"type": "string", "enum": []string{"server", "desktop", "laptop", "low-end", "potato"},
 					"description": "Hardware limit, to see how the game copes on a weaker machine: server (default), desktop (4 cores, 8 GB), laptop (2 cores, 4 GB), low-end (1 core, 2 GB), potato (half a core, 1 GB). Limits CPU time and memory; it does not slow the graphics card."},
 				"cpus":      map[string]any{"type": "number", "description": "Exact CPU cores instead of a profile, e.g. 1.5."},
@@ -155,7 +160,7 @@ func LabTools() []mcp.Tool {
 		},
 		{
 			Name:        "bmo_run_report",
-			Description: "Summary of a run: state, hardware limits, CPU cores and memory used (average and peak), errors and warnings with their log lines, frame rate (average, lowest, slowest process time), and the tool calls made so far.",
+			Description: "Summary of a run: state, GPU (kind, renderer Godot draws with, why, and whether it moved from the CPU), hardware limits, CPU cores and memory used (average and peak), errors and warnings with their log lines, frame rate (average, lowest, slowest process time), and the tool calls made so far.",
 			InputSchema: obj(map[string]any{"run_id": runIDProp}),
 		},
 		{

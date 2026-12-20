@@ -12,7 +12,14 @@ All settings are environment variables, usually in `.env`.
 | `BMO_DATA` | `/data` | Database and screenshots |
 | `BMO_WORKSHOP_URL` | empty | Workshop's address. Set, runs go there and B.M.O uses no Docker of its own ([workshop.md](workshop.md)) |
 | `BMO_WORKSHOP_KEY` | (required with Workshop) | The key Workshop has as `WORKSHOP_KEY_BMO` |
-| `BMO_WORKSHOP_GPU` | empty | Workshop's GPU kind for `gpu: "nvidia"` runs (e.g. `p4`); empty = CPU runs only |
+| `BMO_GPU_ORDER` | `p4,mi50` | GPUs to ask Workshop for, first choice first: a kind or `machine/kind` (`codebox/mi50`). `none` = CPU runs only ([gpu.md](gpu.md)) |
+| `BMO_CPU_NODE` | empty | Machine for CPU runs, passed to Workshop as `cpu_node`; empty = Workshop's default |
+| `BMO_GPU_SETTLE` | `20s` | A game runs this long before B.M.O judges whether it needs a GPU |
+| `BMO_GPU_WINDOW` | `30s` | How long CPU and frame-rate readings are averaged over |
+| `BMO_GPU_MAXED` | `0.9` | Share of the run's cores that counts as maxed |
+| `BMO_GPU_MIN_FPS` | `30` | Under this on average, the run is slow. `0` = frame rate never moves a run |
+| `BMO_GPU_RETRY` | `2m` | While no GPU is free, ask again at most this often |
+| `BMO_WORKSHOP_GPU` | empty | Old name: one GPU kind. Used as `BMO_GPU_ORDER` when that isn't set. Move it to `BMO_GPU_ORDER` |
 | `BMO_MAX_PROJECT_MB` | `2048` | Biggest packed project B.M.O copies into Workshop |
 | `BMO_DOCKER_HOST` | `unix:///run/bmo-docker/docker.sock` in the image | B.M.O's own Docker, inside the same container |
 | `BMO_RUN_HOST` | Docker host name | Where the lab reaches a run's published ports |
@@ -53,7 +60,7 @@ All settings are environment variables, usually in `.env`.
 | `BMO_GITLAB_HOSTS` | `gitlab.com` | Repo hosts that are GitLab (others are GitHub or Forgejo/Gitea) |
 | `BMO_DEMO_DIR` | `/usr/share/bmo/demo` | The demo game's files, for the step picker |
 | `BMO_FORGE_URL` | empty | Forgejo (e.g. `http://Forgejo:3000`) for the repo, branch, folder and build pick lists; put its host in `BMO_GIT_TOKEN_HOSTS` for private repos ([plans.md](plans.md)) |
-| `BMO_GPU` | empty | Standalone only: `nvidia` allows GPU runs; see [gpu.md](gpu.md) |
+| `BMO_GPU` | empty | Standalone only: `nvidia` allows `gpu: "gpu"` runs; see [gpu.md](gpu.md) |
 
 The Docker settings (`BMO_DOCKER_HOST`, `BMO_RUN_HOST`, `BMO_RUN_BIND`,
 `BMO_RUN_NETWORK`, `BMO_DOCKER_MEMORY`) only matter standalone.

@@ -79,8 +79,8 @@ To keep tests off particular cores entirely, uncomment `cpuset` in
 shows pinning under Settings, CPU Pinning). Then set `BMO_TOTAL_CPUS` to the
 number of cores in that list or fewer.
 
-Runs render on the CPU. That's fine for checking behaviour. The GPU plan in
-[gpu.md](gpu.md) is on hold.
+Runs start on the CPU, which is fine for checking behaviour. A run that maxes
+the CPU or runs slowly moves to a free GPU; see [gpu.md](gpu.md).
 
 ## What goes wrong
 
@@ -95,7 +95,7 @@ Runs render on the CPU. That's fine for checking behaviour. The GPU plan in
 | "the server is busy (load ... per core)" | Something else is using the CPU (a parity check, a transcode) | Wait a few minutes, or raise `BMO_BUSY_LOAD` |
 | Frame rate stops at 60 | The default `BMO_FPS_CAP` | Start the run with `fps_cap: -1` |
 | Live view is black | The game hasn't been started in the run yet | Call `run_project`, or wait for the agent to |
-| Frame rate is very low | CPU rendering | Expected; see [gpu.md](gpu.md) |
+| Frame rate is very low | CPU rendering | Expected; the run moves to a free GPU, see [gpu.md](gpu.md) |
 | A run ended by itself | `BMO_IDLE_LIFE` (no tool calls) or `BMO_MAX_LIFE` | The reason shows on the run page; raise the limits in `.env` |
 
 ## What a run can reach

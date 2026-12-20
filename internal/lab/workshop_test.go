@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"crypto/rand"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -38,11 +39,14 @@ type fakeWorkshop struct {
 	state     string
 	runnerKey []string // Authorization headers the runner saw
 	vncAuth   []string
-	leftOver  string // an open workspace from before a restart
+	leftOver  string          // an open workspace from before a restart
+	picks     []string        // GPU Workshop picks for each new workspace, in turn ("" = CPU)
+	ended     map[string]bool // closed workspaces
+	gpuList   string          // GET /api/gpus answer; "" = 404
 }
 
 func newFakeWorkshop(t *testing.T) *fakeWorkshop {
-	f := &fakeWorkshop{files: map[string][]byte{}, state: "queued"}
+	f := &fakeWorkshop{files: map[string][]byte{}, state: "queued", ended: map[string]bool{}}
 	runner := fakeRunner(t)
 	ru, _ := url.Parse(runner.URL)
 	mux := http.NewServeMux()
@@ -57,15 +61,35 @@ func newFakeWorkshop(t *testing.T) *fakeWorkshop {
 		}
 	}
 	run := func(id, state string) map[string]any {
-		return map[string]any{"run": map[string]any{"id": id, "state": state, "cores_now": 0.5, "memory_mb_now": 300.0}, "log_tail": "== workshop: ready\n"}
+		x := map[string]any{"id": id, "state": state, "cores_now": 0.5, "memory_mb_now": 300.0}
+		var n int
+		_, _ = fmt.Sscanf(id, "w%d", &n)
+		if n > 0 && n <= len(f.picks) && f.picks[n-1] != "" {
+			x["spec"] = map[string]any{"gpu": f.picks[n-1]}
+			x["gpu_reason"] = "auto: " + f.picks[n-1] + " free (util 0%)"
+		} else if n > 0 && n <= len(f.picks) {
+			x["gpu_reason"] = "auto: no GPU free (p4 busy), running on CPU"
+		}
+		return map[string]any{"run": x, "log_tail": "== workshop: ready\n"}
 	}
 	mux.HandleFunc("POST /api/runs", auth(func(w http.ResponseWriter, r *http.Request) {
 		var in map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&in)
 		f.mu.Lock()
 		f.requests = append(f.requests, in)
+		id := fmt.Sprintf("w%d", len(f.requests))
+		x := run(id, "queued")
 		f.mu.Unlock()
-		_ = json.NewEncoder(w).Encode(run("w1", "queued"))
+		_ = json.NewEncoder(w).Encode(x)
+	}))
+	mux.HandleFunc("GET /api/gpus", auth(func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if f.gpuList == "" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte(f.gpuList))
 	}))
 	mux.HandleFunc("GET /api/runs", auth(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
@@ -83,17 +107,21 @@ func newFakeWorkshop(t *testing.T) *fakeWorkshop {
 			f.state = "ready"
 		}
 		st := f.state
+		if f.ended[r.PathValue("id")] {
+			st = "ended"
+		}
+		x := run(r.PathValue("id"), st)
 		f.mu.Unlock()
-		_ = json.NewEncoder(w).Encode(run(r.PathValue("id"), st))
+		_ = json.NewEncoder(w).Encode(x)
 	}))
-	mux.HandleFunc("PUT /api/runs/w1/files", auth(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("PUT /api/runs/{id}/files", auth(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
 		f.mu.Lock()
 		f.files[r.URL.Query().Get("path")] = b
 		f.mu.Unlock()
 		w.WriteHeader(204)
 	}))
-	mux.HandleFunc("POST /api/runs/w1/exec", auth(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /api/runs/{id}/exec", auth(func(w http.ResponseWriter, r *http.Request) {
 		var in struct{ Command string }
 		_ = json.NewDecoder(r.Body).Decode(&in)
 		f.mu.Lock()
@@ -104,11 +132,12 @@ func newFakeWorkshop(t *testing.T) *fakeWorkshop {
 	mux.HandleFunc("POST /api/runs/{id}/cancel", auth(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		f.cancelled = append(f.cancelled, r.PathValue("id"))
-		f.state = "ended"
+		f.ended[r.PathValue("id")] = true
+		x := run(r.PathValue("id"), "ended")
 		f.mu.Unlock()
-		_ = json.NewEncoder(w).Encode(run(r.PathValue("id"), "ended"))
+		_ = json.NewEncoder(w).Encode(x)
 	}))
-	mux.HandleFunc("/api/runs/w1/port/7070/{rest...}", auth(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/api/runs/{id}/port/7070/{rest...}", auth(func(w http.ResponseWriter, r *http.Request) {
 		p := &httputil.ReverseProxy{Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(ru)
 			pr.Out.URL.Path = "/" + r.PathValue("rest")
@@ -116,7 +145,7 @@ func newFakeWorkshop(t *testing.T) *fakeWorkshop {
 		}}
 		p.ServeHTTP(w, r)
 	}))
-	mux.HandleFunc("/api/runs/w1/port/6080/{rest...}", auth(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/api/runs/{id}/port/6080/{rest...}", auth(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		f.vncAuth = append(f.vncAuth, r.Header.Get("Cookie"))
 		f.mu.Unlock()
@@ -258,8 +287,8 @@ func TestLab_WorkshopEndingTheRunEndsIt(t *testing.T) {
 func TestLab_WorkshopRefusesWithoutKeyAndGPU(t *testing.T) {
 	f := newFakeWorkshop(t)
 	m, _ := workshopSetup(t, f)
-	if _, err := m.Start(StartRequest{GPU: "nvidia"}); err == nil || !strings.Contains(err.Error(), "BMO_WORKSHOP_GPU") {
-		t.Fatalf("gpu run without BMO_WORKSHOP_GPU: %v", err)
+	if _, err := m.Start(StartRequest{GPU: "gpu"}); err == nil || !strings.Contains(err.Error(), "BMO_GPU_ORDER") {
+		t.Fatalf("gpu run with no GPU order: %v", err)
 	}
 	m.cfg.WorkshopKey = "wrong"
 	m.host = newWorkshopHost(m.cfg)
@@ -300,7 +329,7 @@ func TestLab_WorkshopCopiesProjectInPieces(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(src, ".git", "HEAD"), []byte("x"), 0o644)
 	h := m.host.(*workshopHost)
 	var made string
-	p, err := h.Place(t.Context(), store.Run{ID: "r1", Label: "game", CPUs: 1, MemoryMB: 1024}, src, nil, func(s string) { made = s }, func(string) {})
+	p, err := h.Place(t.Context(), PlaceRequest{Run: store.Run{ID: "r1", Label: "game", CPUs: 1, MemoryMB: 1024}, Src: src, Made: func(s string) { made = s }, Phase: func(string) {}})
 	if err != nil {
 		t.Fatal(err)
 	}

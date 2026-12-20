@@ -38,7 +38,20 @@ Overseer ── reads /api/runs with a read-only token
   autoload to the run's copy of the project (frame rate, process time, draw
   calls, nodes and memory twice a second) and turns on Godot's file log, then
   keeps Godot MCP Runtime going.
-- `runner/`: the runner image, the probe and a small demo game.
+- `runner/`: the runner image, the probe and a small demo game (with a few
+  bugs on purpose, for the playtests to find).
+
+Every run has a **Feedback** list: playtester notes like "cramped here",
+"died too fast", "this button does nothing", "the hands animation is
+broken", "the health math is off". B.M.O's playtest bot files them at four
+levels (button masher, your to-do list, advanced checks with your own
+script, or an agent playing over MCP), and so can you, agents and the game
+itself ([docs/playtest.md](docs/playtest.md)). The simple way: start a run with
+**Playtest right away** and read the list. Preset tests (menus, platformer,
+top-down, 3D) need nothing in the game; a game can ship its own tests in
+`bmo/tests/`, and any note B.M.O saw can become a replay test. Level 5 lets a
+game-playing model (Lumine2, on Argos's MI50) play by sight, with the game
+paused while it thinks ([docs/vision.md](docs/vision.md)).
 
 Workshop runs the containers: B.M.O is a caller there with its own key and
 limits, and reaches each run's runner and live view through Workshop
@@ -63,6 +76,12 @@ with no repo to try the demo game. Then connect an agent: see
 
 - [docs/workshop.md](docs/workshop.md): runs on Workshop (the key, the limits, what goes wrong)
 - [docs/setup.md](docs/setup.md): install, update, Godot versions, what goes wrong
+- [docs/tests-guide.md](docs/tests-guide.md): the five playtest levels on one page, with a template for each
+- [docs/playtest.md](docs/playtest.md): playtests (button masher, to-do list, advanced checks, an agent) and playtester feedback
+- [docs/plans.md](docs/plans.md): test plans (run by button, agent or Forgejo runner), repo pick lists, the watcher, write-ups for every level, the to-do helper, videos
+- [docs/vision.md](docs/vision.md): a game-playing model (Lumine2) plays by sight in lockstep; Argos and official-server setups
+- [docs/dotnet.md](docs/dotnet.md): C# games (the .NET runner)
+- [docs/builds.md](docs/builds.md): any engine: exported Linux builds from Unity, Unreal or Godot
 - [docs/agents.md](docs/agents.md): connect Hermes, Claude Code, Studio and Forgejo CI
 - [docs/config.md](docs/config.md): every `BMO_*` setting
 - [docs/gpu.md](docs/gpu.md): GPU runs (P4, MI50 #2) and moving from the CPU

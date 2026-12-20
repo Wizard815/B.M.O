@@ -61,31 +61,58 @@ func list(k string) []string {
 func main() {
 	var err error
 	cpus, _ := strconv.ParseFloat(env("BMO_RUN_CPUS", "2"), 64)
+	pass, _ := strconv.ParseFloat(env("BMO_CHALLENGE_PASS", "0.3"), 64)
+	// BMO_VISION_REPORT_MODEL is the older name, from when only level 5 had a write-up.
+	report := env("BMO_REPORT_MODEL", env("BMO_VISION_REPORT_MODEL", ""))
+	buildMax, _ := strconv.ParseInt(env("BMO_BUILD_MAX_MB", "4096"), 10, 64)
 	cfg := lab.Config{
-		Addr:        env("BMO_ADDR", ":8070"),
-		DataDir:     env("BMO_DATA", "/data"),
-		PublicURL:   env("BMO_PUBLIC_URL", "http://localhost:8070"),
-		Token:       env("BMO_TOKEN", ""),
-		ReadToken:   env("BMO_READ_TOKEN", ""),
-		Open:        env("BMO_OPEN", "") == "1",
-		DockerHost:  env("BMO_DOCKER_HOST", "tcp://bmo-docker:2375"),
-		RunHost:     env("BMO_RUN_HOST", ""),
-		BindIP:      env("BMO_RUN_BIND", ""),
-		Network:     env("BMO_RUN_NETWORK", ""),
-		RunnerImage: env("BMO_RUNNER_IMAGE", "bmo-runner:4.7.2"),
-		GodotLabel:  env("BMO_GODOT", "4.7.2"),
-		MaxRuns:     envInt("BMO_MAX_RUNS", 3),
-		MaxLife:     envDur("BMO_MAX_LIFE", 60*time.Minute),
-		IdleLife:    envDur("BMO_IDLE_LIFE", 15*time.Minute),
-		MemoryMB:    int64(envInt("BMO_RUN_MEMORY_MB", 4096)),
-		CPUs:        cpus,
-		GPU:         env("BMO_GPU", "") == "nvidia",
-		RepoHosts:   list("BMO_REPO_HOSTS"),
-		GitToken:    env("BMO_GIT_TOKEN", ""),
-		GitHosts:    list("BMO_GIT_TOKEN_HOSTS"),
-		Keep:        envInt("BMO_KEEP_RUNS", 200),
-		MaxCPUs:     envFloat("BMO_RUN_MAX_CPUS", 4),
-		MaxMemoryMB: int64(envInt("BMO_RUN_MAX_MEMORY_MB", 8192)),
+		Addr:              env("BMO_ADDR", ":8070"),
+		DataDir:           env("BMO_DATA", "/data"),
+		PublicURL:         env("BMO_PUBLIC_URL", "http://localhost:8070"),
+		Token:             env("BMO_TOKEN", ""),
+		ReadToken:         env("BMO_READ_TOKEN", ""),
+		Open:              env("BMO_OPEN", "") == "1",
+		DockerHost:        env("BMO_DOCKER_HOST", "tcp://bmo-docker:2375"),
+		RunHost:           env("BMO_RUN_HOST", ""),
+		BindIP:            env("BMO_RUN_BIND", ""),
+		Network:           env("BMO_RUN_NETWORK", ""),
+		RunnerImage:       env("BMO_RUNNER_IMAGE", "bmo-runner:4.7.2"),
+		GodotLabel:        env("BMO_GODOT", "4.7.2"),
+		BuildMaxMB:        buildMax,
+		RunnerImageDotnet: env("BMO_RUNNER_IMAGE_DOTNET", env("BMO_RUNNER_IMAGE", "bmo-runner:4.7.2")+"-dotnet"),
+		MaxRuns:           envInt("BMO_MAX_RUNS", 3),
+		MaxLife:           envDur("BMO_MAX_LIFE", 60*time.Minute),
+		IdleLife:          envDur("BMO_IDLE_LIFE", 15*time.Minute),
+		DieFast:           envDur("BMO_DIE_FAST", 15*time.Second),
+		ChallengePass:     pass,
+
+		VisionURL:        env("BMO_VISION_URL", ""),
+		VisionKey:        env("BMO_VISION_KEY", ""),
+		VisionServer:     env("BMO_VISION_SERVER", "argos"),
+		VisionModels:     list("BMO_VISION_MODELS"),
+		VisionWidth:      envInt("BMO_VISION_WIDTH", 640),
+		VisionHistory:    envInt("BMO_VISION_HISTORY", 8),
+		VisionMaxMinutes: envInt("BMO_VISION_MAX_MINUTES", 30),
+		ModelURL:         env("BMO_MODEL_URL", ""),
+		ModelKey:         env("BMO_MODEL_KEY", ""),
+		ReportModel:      report,
+		HelperModel:      env("BMO_HELPER_MODEL", report),
+		WatchModel:       env("BMO_WATCH_MODEL", report),
+		Record:           env("BMO_RECORD", "on") != "off",
+		RecordFPS:        envInt("BMO_RECORD_FPS", 8),
+		MemoryMB:         int64(envInt("BMO_RUN_MEMORY_MB", 4096)),
+		CPUs:             cpus,
+		GPU:              env("BMO_GPU", "") == "nvidia",
+		RepoHosts:        list("BMO_REPO_HOSTS"),
+		GitToken:         env("BMO_GIT_TOKEN", ""),
+		GitHosts:         list("BMO_GIT_TOKEN_HOSTS"),
+		IssueToken:       env("BMO_ISSUE_TOKEN", ""),
+		DemoDir:          env("BMO_DEMO_DIR", "/usr/share/bmo/demo"),
+		GitLabHosts:      append(list("BMO_GITLAB_HOSTS"), "gitlab.com"),
+		ForgeURL:         env("BMO_FORGE_URL", ""),
+		Keep:             envInt("BMO_KEEP_RUNS", 200),
+		MaxCPUs:          envFloat("BMO_RUN_MAX_CPUS", 4),
+		MaxMemoryMB:      int64(envInt("BMO_RUN_MAX_MEMORY_MB", 8192)),
 
 		TotalCPUs:     envFloat("BMO_TOTAL_CPUS", 4),
 		TotalMemoryMB: int64(envInt("BMO_TOTAL_MEMORY_MB", 8192)),
@@ -110,6 +137,13 @@ func main() {
 	if cfg.GPUOrder, err = lab.ParseOrder(order); err != nil {
 		log.Fatalf("BMO_GPU_ORDER: %v", err)
 	}
+	targets, terr := lab.ParseFixTargets(env("BMO_FIX_TARGETS", ""), func(name string) string {
+		return env("BMO_FIX_KEY_"+strings.ToUpper(strings.NewReplacer("-", "_", ".", "_").Replace(name)), "")
+	})
+	if terr != nil {
+		log.Fatal(terr)
+	}
+	cfg.FixTargets = targets
 	if cfg.UseWorkshop() && cfg.WorkshopKey == "" {
 		log.Fatal("BMO_WORKSHOP_URL is set but BMO_WORKSHOP_KEY isn't: give B.M.O the key Workshop has as WORKSHOP_KEY_BMO (see docs/workshop.md)")
 	}
@@ -141,6 +175,9 @@ func main() {
 	rctx, rcancel := context.WithTimeout(context.Background(), 30*time.Second)
 	m.Recover(rctx)
 	rcancel()
+	schedCtx, schedStop := context.WithCancel(context.Background())
+	defer schedStop()
+	go m.RunPlans(schedCtx)
 	web := &lab.Web{M: m, MCP: &lab.MCPServer{M: m, PublicURL: cfg.PublicURL}, Cfg: cfg}
 	srv := &http.Server{Addr: cfg.Addr, Handler: web.Handler(), ReadHeaderTimeout: 10 * time.Second}
 
@@ -154,6 +191,7 @@ func main() {
 	signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT)
 	<-sig
 	log.Print("stopping: ending live runs")
+	schedStop()
 	for _, id := range m.ActiveIDs() {
 		_, _ = m.Stop(id, "B.M.O was shut down")
 	}

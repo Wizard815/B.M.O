@@ -2,6 +2,8 @@
 # Smoke-test a Godot repo in B.M.O from CI: start a run, launch the game,
 # wait, screenshot, report, stop. Fails when the run logged errors.
 # Usage: BMO_URL=http://host:8070 BMO_TOKEN=... ./scripts/ci-smoke.sh <repo-url> [ref] [path]
+# BMO_PLAYTEST=basic|advanced also playtests the game, and fails on blocker
+# notes and on major notes that are new since the last run of this game.
 # Needs curl and jq.
 set -euo pipefail
 repo="${1:?repo URL}" ref="${2:-}" path="${3:-}"
@@ -27,8 +29,26 @@ echo "$start" | jq -r '.content[0].text'
 call run_project '{"profiling":true}' | jq -r '.content[0].text'
 sleep 5
 call take_screenshot '{"responseMode":"path_only"}' | jq -r '.content[0].text' >/dev/null
+failed_notes=0
+if [ -n "${BMO_PLAYTEST:-}" ]; then
+  call bmo_playtest "$(jq -cn --arg l "$BMO_PLAYTEST" '{level:$l}')" | jq -r '.content[0].text' >/dev/null
+  for _ in $(seq 1 60); do
+    fb=$(call bmo_feedback '{}')
+    [ "$(echo "$fb" | jq -r '.structuredContent.playtest.state // "done"')" = "running" ] || break
+    sleep 5
+  done
+  echo "$fb" | jq -r '.content[0].text'
+  blockers=$(echo "$fb" | jq '[.structuredContent.by_kind[]?.notes[] | select(test("\\[blocker"))] | length')
+  newmajor=$(echo "$fb" | jq --argjson new "$(echo "$fb" | jq -c '.structuredContent.since_last_run.new_notes // []')" \
+    '[.structuredContent.by_kind[]?.notes[] | select(test("\\[(major|blocker)")) | capture("^#(?<n>[0-9]+)").n | tonumber | select(. as $n | $new | index($n))] | length')
+  if [ "$blockers" != "0" ] || [ "$newmajor" != "0" ]; then
+    echo "Playtest found $blockers blocker(s) and $newmajor new major note(s); see the dashboard link above."
+    failed_notes=1
+  fi
+fi
 report=$(call bmo_run_report '{}')
 echo "$report" | jq -r '.content[0].text'
 call bmo_stop_run '{}' >/dev/null
 errors=$(echo "$report" | jq -r '.structuredContent.run.errors')
 [ "$errors" = "0" ] || { echo "B.M.O logged $errors error(s); see the dashboard link above."; exit 1; }
+[ "$failed_notes" = "0" ] || exit 1

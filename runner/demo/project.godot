@@ -1,5 +1,5 @@
-; B.M.O demo game: a square you move with the arrow keys, a button that
-; spawns spinning boxes (to load the frame rate), and a score label.
+; B.M.O demo game: a square you move with the arrow keys, buttons that
+; spawn boxes (to load the frame rate) and take hits, and a few bugs on purpose.
 
 config_version=5
 

@@ -269,7 +269,9 @@ func where(r store.Run) string {
 
 // canEscalate says whether a run may move to a GPU by itself.
 func (m *Manager) canEscalate(r store.Run) bool {
-	return m.cfg.UseWorkshop() && r.GPUMode == "" && r.GPU == "" && r.GPUOrder != ""
+	// Builds stay where they start: a move starts the game again from a
+	// copy B.M.O doesn't keep for builds.
+	return m.cfg.UseWorkshop() && r.GPUMode == "" && r.GPU == "" && r.GPUOrder != "" && !isBuild(r)
 }
 
 // errNoGPU is Workshop putting the GPU workspace on a CPU.
@@ -385,7 +387,7 @@ func (m *Manager) moveToGPU(ctx context.Context, id string, l *live, why string)
 	pctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
 	p, err := m.host.Place(pctx, PlaceRequest{
-		Run: r, Src: src, Env: runEnv(r), GPU: wsGPUAuto, Order: order, CPUNode: r.CPUNode,
+		Run: r, Src: src, Env: runEnv(r, l), GPU: wsGPUAuto, Order: order, CPUNode: r.CPUNode,
 		Made:  func(h string) { handle = h },
 		Phase: func(string) {},
 		Chosen: func(p Placed) error {
@@ -584,9 +586,18 @@ func (m *Manager) askGPU(mode string) string {
 }
 
 // runEnv is the env every run container gets.
-func runEnv(r store.Run) []string {
+func runEnv(r store.Run, l *live) []string {
 	env := []string{"BMO_RUN=" + r.ID}
-	if r.Path != "" {
+	if isBuild(r) {
+		env = append(env, "BMO_MODE=build")
+		if l != nil && l.exe != "" {
+			env = append(env, "BMO_EXE="+l.exe)
+		}
+		if l != nil && len(l.args) > 0 {
+			a, _ := json.Marshal(l.args)
+			env = append(env, "BMO_GAME_ARGS="+string(a))
+		}
+	} else if r.Path != "" {
 		env = append(env, "BMO_PROJECT_SUBDIR="+r.Path)
 	}
 	if r.FPSCap > 0 {

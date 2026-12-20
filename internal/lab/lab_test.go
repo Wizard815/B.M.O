@@ -32,13 +32,29 @@ func fakeRunner(t *testing.T) *httptest.Server {
 		_, _ = w.Write([]byte(`{"tools":[{"name":"run_project","description":"run","inputSchema":{"type":"object","properties":{"projectPath":{"type":"string"},"profiling":{"type":"boolean"}},"required":["projectPath"]}},{"name":"take_screenshot","description":"shot","inputSchema":{"type":"object","properties":{}}}]}`))
 	})
 	mux.HandleFunc("POST /call", func(w http.ResponseWriter, r *http.Request) {
-		var req struct{ Name string }
+		var req struct {
+			Name      string
+			Arguments json.RawMessage
+		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.Name == "run_script" {
+			_ = json.NewEncoder(w).Encode(fakeBot(req.Arguments))
+			return
+		}
 		res := mcp.TextResult(`{"ok":true}`)
 		if req.Name == "take_screenshot" {
 			res.Content = append(res.Content, mcp.Content{Type: "image", Data: png, MimeType: "image/png"})
 		}
 		_ = json.NewEncoder(w).Encode(res)
+	})
+	mux.HandleFunc("POST /video/start", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"recording":true}`))
+	})
+	mux.HandleFunc("POST /video/stop", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"file":"1.mp4"}`))
+	})
+	mux.HandleFunc("GET /video/1.mp4", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("fake mp4 bytes"))
 	})
 	mux.HandleFunc("GET /logs", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("after") == "0" {
@@ -60,11 +76,12 @@ func fakeRunner(t *testing.T) *httptest.Server {
 }
 
 type fakeDocker struct {
-	mu      sync.Mutex
-	port    string
-	created []docker.Spec
-	removed []string
-	ticks   uint64
+	mu       sync.Mutex
+	port     string
+	created  []docker.Spec
+	removed  []string
+	archives [][]byte
+	ticks    uint64
 }
 
 func (f *fakeDocker) Create(_ context.Context, s docker.Spec) (string, error) {
@@ -73,9 +90,15 @@ func (f *fakeDocker) Create(_ context.Context, s docker.Spec) (string, error) {
 	f.created = append(f.created, s)
 	return "c1", nil
 }
-func (f *fakeDocker) PutArchive(context.Context, string, string, io.Reader) error { return nil }
-func (f *fakeDocker) Start(context.Context, string) error                         { return nil }
-func (f *fakeDocker) Stop(context.Context, string, time.Duration) error           { return nil }
+func (f *fakeDocker) PutArchive(_ context.Context, _ string, _ string, r io.Reader) error {
+	b, err := io.ReadAll(r)
+	f.mu.Lock()
+	f.archives = append(f.archives, b)
+	f.mu.Unlock()
+	return err
+}
+func (f *fakeDocker) Start(context.Context, string) error               { return nil }
+func (f *fakeDocker) Stop(context.Context, string, time.Duration) error { return nil }
 func (f *fakeDocker) Remove(_ context.Context, id string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()

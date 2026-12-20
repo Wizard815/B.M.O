@@ -1,6 +1,28 @@
-[gd_scene load_steps=2 format=3]
+[gd_scene load_steps=4 format=3]
 
 [ext_resource type="Script" path="res://main.gd" id="1"]
+
+[sub_resource type="Animation" id="Animation_wave"]
+resource_name = "wave"
+length = 1.0
+loop_mode = 1
+tracks/0/type = "value"
+tracks/0/imported = false
+tracks/0/enabled = true
+tracks/0/path = NodePath("Finger:rotation")
+tracks/0/interp = 1
+tracks/0/loop_wrap = true
+tracks/0/keys = {
+"times": PackedFloat32Array(0, 0.5, 1),
+"transitions": PackedFloat32Array(1, 1, 1),
+"update": 0,
+"values": [0.0, 0.6, 0.0]
+}
+
+[sub_resource type="AnimationLibrary" id="AnimationLibrary_hands"]
+_data = {
+&"wave": SubResource("Animation_wave")
+}
 
 [node name="Main" type="Node2D"]
 script = ExtResource("1")
@@ -12,6 +34,18 @@ offset_right = 500.0
 offset_bottom = 290.0
 color = Color(0.36, 0.78, 0.65, 1)
 
+[node name="Hands" type="Node2D" parent="."]
+position = Vector2(860, 470)
+
+[node name="Palm" type="Polygon2D" parent="Hands"]
+color = Color(0.95, 0.78, 0.6, 1)
+polygon = PackedVector2Array(-14, -10, 14, -10, 14, 14, -14, 14)
+
+[node name="AnimationPlayer" type="AnimationPlayer" parent="Hands"]
+libraries = {
+&"": SubResource("AnimationLibrary_hands")
+}
+
 [node name="Boxes" type="Node2D" parent="."]
 
 [node name="UI" type="CanvasLayer" parent="."]
@@ -22,6 +56,20 @@ offset_top = 12.0
 offset_right = 400.0
 offset_bottom = 40.0
 text = "Score: 0"
+
+[node name="Health" type="Label" parent="UI"]
+offset_left = 420.0
+offset_top = 12.0
+offset_right = 600.0
+offset_bottom = 40.0
+text = "Health: 100"
+
+[node name="Tip" type="Label" parent="UI"]
+offset_left = 760.0
+offset_top = 12.0
+offset_right = 1060.0
+offset_bottom = 40.0
+text = "Tip: arrow keys move the square"
 
 [node name="Spawn" type="Button" parent="UI"]
 offset_left = 16.0
@@ -36,3 +84,17 @@ offset_top = 48.0
 offset_right = 328.0
 offset_bottom = 84.0
 text = "Clear"
+
+[node name="Hit" type="Button" parent="UI"]
+offset_left = 340.0
+offset_top = 48.0
+offset_right = 480.0
+offset_bottom = 84.0
+text = "Take a hit"
+
+[node name="Shop" type="Button" parent="UI"]
+offset_left = 492.0
+offset_top = 48.0
+offset_right = 592.0
+offset_bottom = 84.0
+text = "Shop"

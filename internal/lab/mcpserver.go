@@ -161,7 +161,7 @@ func (s *MCPServer) handle(ctx context.Context, ss *session, q mcp.Request) (mcp
 		}
 		return result(q.ID, map[string]any{
 			"protocolVersion": version,
-			"capabilities":    map[string]any{"tools": map[string]any{"listChanged": false}},
+			"capabilities":    map[string]any{"tools": map[string]any{"listChanged": false}, "prompts": map[string]any{"listChanged": false}},
 			"serverInfo":      map[string]string{"name": "bmo", "title": "B.M.O Godot test lab", "version": "0.1.0"},
 			"instructions":    Instructions,
 		})
@@ -182,7 +182,34 @@ func (s *MCPServer) handle(ctx context.Context, ss *session, q mcp.Request) (mcp
 	case "resources/list":
 		return result(q.ID, map[string]any{"resources": []any{}})
 	case "prompts/list":
-		return result(q.ID, map[string]any{"prompts": []any{}})
+		return result(q.ID, map[string]any{"prompts": []any{map[string]any{
+			"name": "playtest", "title": "Playtest a game",
+			"description": "Play a Godot game in B.M.O like a first-time player and file playtester notes: cramped spots, looks bad, died too fast, glitches, broken buttons, animations and health math.",
+			"arguments":   []any{map[string]any{"name": "goals", "description": "What to try, one goal a line, e.g. \"get through the first room\\nopen the shop and buy something\"", "required": false}},
+		}, map[string]any{
+			"name": "write_playtest", "title": "Write playtests for B.M.O",
+			"description": "For the agent building a game: write bmo/tests/*.gd scripts that B.M.O runs on every playtest, with the bot API and the [bmo] events.",
+			"arguments":   []any{map[string]any{"name": "what", "description": "What the tests should check, e.g. \"the shop, the first boss, the pause menu\"", "required": false}},
+		}}})
+	case "prompts/get":
+		var p struct {
+			Name      string            `json:"name"`
+			Arguments map[string]string `json:"arguments"`
+		}
+		_ = json.Unmarshal(q.Params, &p)
+		var text, desc string
+		switch p.Name {
+		case "playtest":
+			text, desc = PlaytestPrompt(clip(p.Arguments["goals"], 4000)), "Playtest a game"
+		case "write_playtest":
+			text, desc = WritePlaytestPrompt(clip(p.Arguments["what"], 4000)), "Write playtests for B.M.O"
+		default:
+			return rpcErr(q.ID, mcp.CodeInvalidParams, "no prompt named "+p.Name)
+		}
+		return result(q.ID, map[string]any{
+			"description": desc,
+			"messages":    []any{map[string]any{"role": "user", "content": map[string]any{"type": "text", "text": text}}},
+		})
 	}
 	return rpcErr(q.ID, mcp.CodeMethodNotFound, "method not found: "+q.Method)
 }
@@ -340,6 +367,19 @@ func (s *MCPServer) call(ctx context.Context, ss *session, name string, rawArgs 
 		_ = json.Unmarshal(args["cpus"], &cpus)
 		_ = json.Unmarshal(args["memory_mb"], &mem)
 		_ = json.Unmarshal(args["fps_cap"], &fpsCap)
+		var pt *PlaytestRequest
+		if raw, ok := args["playtest"]; ok && string(raw) != "null" {
+			pt = &PlaytestRequest{}
+			if err := json.Unmarshal(raw, pt); err != nil {
+				return errResult("playtest must be an object like {\"level\": \"advanced\"}")
+			}
+		}
+		var gameArgs []string
+		if raw, ok := args["args"]; ok && string(raw) != "null" {
+			if err := json.Unmarshal(raw, &gameArgs); err != nil {
+				return errResult("args must be a list of strings")
+			}
+		}
 		var order []string
 		if raw, ok := args["gpu_order"]; ok {
 			if json.Unmarshal(raw, &order) != nil {
@@ -349,7 +389,8 @@ func (s *MCPServer) call(ctx context.Context, ss *session, name string, rawArgs 
 			}
 		}
 		r, err := s.M.Start(StartRequest{Repo: getStr("repo"), Ref: getStr("ref"), Path: getStr("path"), Label: getStr("label"), GPU: getStr("gpu"), By: ss.client,
-			Profile: getStr("profile"), CPUs: cpus, MemoryMB: mem, FPSCap: fpsCap, GPUOrder: order, CPUNode: getStr("cpu_node")})
+			Profile: getStr("profile"), CPUs: cpus, MemoryMB: mem, FPSCap: fpsCap, Playtest: pt, GPUOrder: order, CPUNode: getStr("cpu_node"),
+			Build: getStr("build"), Exe: getStr("exe"), Args: gameArgs})
 		if err != nil {
 			return errResult("%v", err)
 		}
@@ -360,7 +401,9 @@ func (s *MCPServer) call(ctx context.Context, ss *session, name string, rawArgs 
 		}
 		v := s.view(r)
 		out := map[string]any{"run": v}
-		if r.Status == "running" {
+		if pt != nil {
+			out["next"] = "The playtest starts once the run is ready. Call bmo_feedback in a minute or two to read what it found."
+		} else if r.Status == "running" {
 			out["next"] = "Call run_project (profiling: true to measure frame rate), then take_screenshot."
 		} else {
 			out["next"] = "Still " + r.Phase + ". Call any runtime tool; it waits for the run to be ready."
@@ -398,6 +441,140 @@ func (s *MCPServer) call(ctx context.Context, ss *session, name string, rawArgs 
 			return errResult("%v", err)
 		}
 		return s.report(id)
+	case "bmo_playtest":
+		id, err := s.runFor(ss, args)
+		if err != nil {
+			return errResult("%v", err)
+		}
+		var req PlaytestRequest
+		_ = json.Unmarshal(rawArgs, &req)
+		done, err := s.M.StartPlaytest(id, req, ss.client)
+		if err != nil {
+			return errResult("%v", err)
+		}
+		select {
+		case <-done:
+		case <-time.After(50 * time.Second):
+		case <-ctx.Done():
+		}
+		return s.feedback(id, true)
+	case "bmo_note":
+		id, err := s.runFor(ss, args)
+		if err != nil {
+			return errResult("%v", err)
+		}
+		shot := true
+		_ = json.Unmarshal(args["screenshot"], &shot)
+		nt := store.Note{RunID: id, By: ss.client, Source: "agent", Kind: getStr("kind"), Text: getStr("text"), Where: getStr("where"), Severity: getStr("severity")}
+		if _, ok := noteKind(strings.ToLower(nt.Kind)); !ok && nt.Kind != "" {
+			return errResult("kind must be one of %s", kindNames())
+		}
+		if shot {
+			nt.Shot = s.M.SnapShot(ctx, id, ss.client)
+		}
+		kept, added, err := s.M.AddNote(nt)
+		if err != nil {
+			return errResult("%v", err)
+		}
+		msg := "Noted."
+		if !added {
+			msg = "That note was already on the run; not filed twice."
+		}
+		return textResult(map[string]any{"note": kept, "message": msg, "dashboard": s.dashLink(id)})
+	case "bmo_replay_test":
+		id, err := s.runFor(ss, args)
+		if err != nil {
+			return errResult("%v", err)
+		}
+		var n int
+		_ = json.Unmarshal(args["note"], &n)
+		nt, ok := s.M.Note(id, n)
+		if !ok {
+			return errResult("run %s has no note %d; bmo_feedback lists them", id, n)
+		}
+		src, err := ReplayScript(nt)
+		if err != nil {
+			return errResult("%v", err)
+		}
+		return textResult(map[string]any{"file": "bmo/replays/" + ReplayName(nt), "script": src,
+			"next": "Commit this file to the game. Every playtest plays it back and files the problem again while it's still there."})
+	case "bmo_template":
+		name := getStr("name")
+		if name == "" {
+			return textResult(map[string]any{"templates": templateList()})
+		}
+		tp, ok := Templates[name]
+		if !ok {
+			return errResult("no template %q; bmo_template without a name lists them", clip(name, 40))
+		}
+		return textResult(tp)
+	case "bmo_vision_models":
+		list, err := s.M.VisionModels(ctx)
+		if err != nil {
+			return errResult("%v", err)
+		}
+		return textResult(map[string]any{"models": list, "server": orDefault(s.M.cfg.VisionServer, "argos")})
+	case "bmo_scan":
+		id, err := s.runFor(ss, args)
+		if err != nil {
+			return errResult("%v", err)
+		}
+		res, err := s.M.Scan(ctx, id)
+		if err != nil {
+			return errResult("%v", err)
+		}
+		return textResult(res)
+	case "bmo_fix_list":
+		var id string
+		_ = json.Unmarshal(args["plan_run"], &id)
+		l, err := s.M.FixList(id)
+		if err != nil {
+			return errResult("%v", err)
+		}
+		return textResult(map[string]any{"fix_list": l.Markdown, "items": l.Items, "repo": l.Repo, "ref": l.Ref, "path": l.Path, "plan": l.Plan, "plan_run": l.PlanRun})
+	case "bmo_plans":
+		return textResult(map[string]any{"plans": s.M.Plans(), "runs": s.M.PlanRuns(20)})
+	case "bmo_run_plan":
+		var plan string
+		o := RunOptions{By: "agent"}
+		_ = json.Unmarshal(args["plan"], &plan)
+		for k, v := range map[string]*string{"repo": &o.Repo, "ref": &o.Ref, "path": &o.Path, "build": &o.Build, "todo": &o.Todo, "goal": &o.Goal} {
+			_ = json.Unmarshal(args[k], v)
+		}
+		f, err := s.M.RunPlan(plan, o)
+		if err != nil {
+			return errResult("%v", err)
+		}
+		return textResult(map[string]any{"plan_run": f.ID, "state": f.Result, "next": "It starts when the server is free. bmo_plans shows the result."})
+	case "bmo_todo_help":
+		id, err := s.runFor(ss, args)
+		if err != nil {
+			return errResult("%v", err)
+		}
+		var goal, todo string
+		_ = json.Unmarshal(args["goal"], &goal)
+		_ = json.Unmarshal(args["todo"], &todo)
+		res, err := s.M.TodoHelp(ctx, id, goal, todo)
+		if err != nil {
+			return errResult("%v", err)
+		}
+		return textResult(res)
+	case "bmo_todo_to_test":
+		var todo, name string
+		_ = json.Unmarshal(args["todo"], &todo)
+		_ = json.Unmarshal(args["name"], &name)
+		src, err := TodoScript(todo, name)
+		if err != nil {
+			return errResult("%v", err)
+		}
+		return textResult(map[string]any{"file": "bmo/tests/" + TestName(name), "script": src,
+			"next": "Commit this file to the game. Every playtest runs it on a fresh start and files a note when a step fails."})
+	case "bmo_feedback":
+		id, err := s.runFor(ss, args)
+		if err != nil {
+			return errResult("%v", err)
+		}
+		return s.feedback(id, false)
 	case "bmo_stop_run":
 		id, err := s.runFor(ss, args)
 		if err != nil {
@@ -476,11 +653,75 @@ func (s *MCPServer) report(id string) json.RawMessage {
 		"cpu_and_memory": map[string]any{"limit_cores": r.CPUs, "avg_cores": round1(r.AvgCores), "peak_cores": round1(r.MaxCores),
 			"limit_mb": r.MemoryMB, "peak_mb": round1(r.MaxMemMB), "note": "the whole run container (Godot, its virtual screen and the MCP bridge), read every 2 s"},
 		"problems":        lines,
+		"playtest_notes":  noteCounts(s.M, id),
 		"failed_calls":    failed,
 		"calls":           calls,
 		"screenshots":     r.Shots,
 		"screenshot_urls": shotURLs(s.PublicURL, id, r.Shots),
 	})
+}
+
+// feedback is the run's notes grouped by kind, with the latest playtest.
+func (s *MCPServer) feedback(id string, afterPlaytest bool) json.RawMessage {
+	if _, err := s.M.db.GetRun(id); err != nil {
+		return errResult("no run %s", id)
+	}
+	notes, _ := s.M.db.Notes(id)
+	groups := map[string][]string{}
+	for _, n := range notes {
+		line := fmt.Sprintf("#%d [%s] %s", n.N, n.Severity, n.Text)
+		if !n.Verified {
+			line = fmt.Sprintf("#%d [%s, unverified] %s", n.N, n.Severity, n.Text)
+		}
+		if n.Repro != "" {
+			line += " (replayable: bmo_replay_test)"
+		}
+		if n.Where != "" {
+			line += " (at " + n.Where + ")"
+		}
+		line += " · " + n.By
+		if n.Video > 0 {
+			line += fmt.Sprintf(" · tagged at %s in video %s/api/runs/%s/videos/%d", clock(n.VideoAt), strings.TrimRight(s.PublicURL, "/"), id, n.Video)
+		}
+		if n.Shot > 0 {
+			line += fmt.Sprintf(" · screenshot %s/api/runs/%s/shots/%d", strings.TrimRight(s.PublicURL, "/"), id, n.Shot)
+		}
+		groups[n.Kind] = append(groups[n.Kind], line)
+	}
+	byKind := []map[string]any{}
+	for _, k := range NoteKinds {
+		if len(groups[k.Name]) > 0 {
+			byKind = append(byKind, map[string]any{"kind": k.Name, "label": k.Label, "notes": groups[k.Name]})
+		}
+	}
+	out := map[string]any{"run_id": id, "notes": len(notes), "by_kind": byKind, "dashboard": s.dashLink(id)}
+	if ch := s.M.Challenges(id); len(ch) > 0 {
+		out["challenges"] = challengeLines(ch)
+	}
+	if c, ok := s.M.Compare(id); ok {
+		out["since_last_run"] = map[string]any{"previous_run": c.Previous, "new_notes": c.New, "gone": c.Gone}
+	}
+	if p, ok := s.M.PlaytestOf(id); ok {
+		out["playtest"] = p
+		if afterPlaytest {
+			switch p.State {
+			case "running":
+				out["next"] = "The playtest is still going. Call bmo_feedback in a little while to see the rest."
+			default:
+				out["next"] = "Now play the game yourself (take_screenshot, simulate_input) and file what you find with bmo_note."
+			}
+		}
+	}
+	return textResult(out)
+}
+
+func noteCounts(m *Manager, id string) map[string]int {
+	notes, _ := m.db.Notes(id)
+	out := map[string]int{}
+	for _, n := range notes {
+		out[n.Kind]++
+	}
+	return out
 }
 
 func shotURLs(base, id string, n int) []string {
@@ -493,4 +734,10 @@ func shotURLs(base, id string, n int) []string {
 		out = append(out, fmt.Sprintf("%s/api/runs/%s/shots/%d", strings.TrimRight(base, "/"), id, i))
 	}
 	return out
+}
+
+// clock writes seconds as m:ss.
+func clock(sec float64) string {
+	t := int(sec + 0.5)
+	return fmt.Sprintf("%d:%02d", t/60, t%60)
 }

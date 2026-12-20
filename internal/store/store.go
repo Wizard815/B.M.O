@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -60,6 +61,32 @@ type Run struct {
 	AvgCores float64 `json:"avg_cores"`
 	MaxCores float64 `json:"max_cores"`
 	MaxMemMB float64 `json:"max_mem_mb"`
+
+	// Playtester notes filed on the run.
+	Notes int `json:"notes"`
+}
+
+// Note is one piece of playtester feedback on a run: "cramped here",
+// "died too fast", "this button does nothing". People, agents, B.M.O's
+// playtest bot and the game itself file them.
+type Note struct {
+	RunID    string    `json:"run_id"`
+	N        int       `json:"n"`
+	At       time.Time `json:"at"`
+	By       string    `json:"by"`     // who filed it: "dashboard", an MCP client, "bmo-bot basic", "game"
+	Source   string    `json:"source"` // person, agent, bot, script, game
+	Kind     string    `json:"kind"`   // cramped, looks_bad, too_hard, glitch, control, animation, numbers, slow, crash, other
+	Severity string    `json:"severity"`
+	Text     string    `json:"text"`
+	Where    string    `json:"where"`           // a node path or spot in the game, when known
+	Shot     int       `json:"shot"`            // screenshot number, 0 = none
+	Step     int       `json:"step"`            // the tool call it came from, 0 = none
+	Repro    string    `json:"repro,omitempty"` // JSON: the inputs that led to it, for a replay test
+	Verified bool      `json:"verified"`        // seen by B.M.O's bot, the game, or a second person
+	// Video and VideoAt: a note a person tagged on a playtest video, at
+	// this many seconds into video number Video (0 = none).
+	Video   int     `json:"video,omitempty"`
+	VideoAt float64 `json:"video_at,omitempty"`
 }
 
 // Usage is one reading of a run container's CPU and memory.
@@ -142,6 +169,10 @@ CREATE TABLE IF NOT EXISTS samples (
 CREATE TABLE IF NOT EXISTS usage (
   run_id TEXT, n INTEGER, at INTEGER, cores REAL, mem_mb REAL, PRIMARY KEY (run_id, n)
 );
+CREATE TABLE IF NOT EXISTS notes (
+  run_id TEXT, n INTEGER, at INTEGER, by TEXT, source TEXT, kind TEXT, severity TEXT, text TEXT, place TEXT, shot INTEGER, step INTEGER,
+  repro TEXT DEFAULT '', verified INTEGER DEFAULT 0, PRIMARY KEY (run_id, n)
+);
 CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT);
 `
 
@@ -159,12 +190,22 @@ func Open(path string) (*Store, error) {
 	for _, col := range []string{"profile TEXT DEFAULT ''", "cpus REAL DEFAULT 0", "memory_mb INTEGER DEFAULT 0", "fps_cap INTEGER DEFAULT 0",
 		"avg_cores REAL DEFAULT 0", "max_cores REAL DEFAULT 0", "max_mem_mb REAL DEFAULT 0",
 		"gpu_mode TEXT DEFAULT ''", "gpu_reason TEXT DEFAULT ''", "renderer TEXT DEFAULT ''", "moved TEXT DEFAULT ''", "moved_at INTEGER DEFAULT 0", "gpu_note TEXT DEFAULT ''",
-		"gpu_order TEXT DEFAULT ''", "cpu_node TEXT DEFAULT ''", "node TEXT DEFAULT ''"} {
+		"gpu_order TEXT DEFAULT ''", "cpu_node TEXT DEFAULT ''", "node TEXT DEFAULT ''", "notes INTEGER DEFAULT 0"} {
 		name := strings.Fields(col)[0]
 		var n int
 		_ = db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('runs') WHERE name=?`, name).Scan(&n)
 		if n == 0 {
 			if _, err := db.Exec(`ALTER TABLE runs ADD COLUMN ` + col); err != nil {
+				return nil, fmt.Errorf("add column %s: %w", name, err)
+			}
+		}
+	}
+	for _, col := range []string{"repro TEXT DEFAULT ''", "verified INTEGER DEFAULT 0", "video INTEGER DEFAULT 0", "video_at REAL DEFAULT 0"} {
+		name := strings.Fields(col)[0]
+		var n int
+		_ = db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('notes') WHERE name=?`, name).Scan(&n)
+		if n == 0 {
+			if _, err := db.Exec(`ALTER TABLE notes ADD COLUMN ` + col); err != nil {
 				return nil, fmt.Errorf("add column %s: %w", name, err)
 			}
 		}
@@ -208,7 +249,7 @@ gpu_order=excluded.gpu_order, cpu_node=excluded.cpu_node, node=excluded.node`,
 
 const runCols = `id,label,repo,ref,path,by,gpu,godot,status,phase,error,container,runner_url,vnc_url,created,started,ended,last_used,
 steps,errors,warnings,shots,samples,avg_fps,min_fps,max_process_ms,profile,cpus,memory_mb,fps_cap,avg_cores,max_cores,max_mem_mb,
-gpu_mode,gpu_reason,renderer,moved,moved_at,gpu_note,gpu_order,cpu_node,node`
+gpu_mode,gpu_reason,renderer,moved,moved_at,gpu_note,gpu_order,cpu_node,node,notes`
 
 func scanRun(sc interface{ Scan(...any) error }) (Run, error) {
 	var r Run
@@ -216,7 +257,7 @@ func scanRun(sc interface{ Scan(...any) error }) (Run, error) {
 	err := sc.Scan(&r.ID, &r.Label, &r.Repo, &r.Ref, &r.Path, &r.By, &r.GPU, &r.Godot, &r.Status, &r.Phase, &r.Error, &r.Container,
 		&r.RunnerURL, &r.VNCURL, &c, &st, &en, &lu, &r.Steps, &r.Errors, &r.Warnings, &r.Shots, &r.Samples, &r.AvgFPS, &r.MinFPS, &r.MaxProcMS,
 		&r.Profile, &r.CPUs, &r.MemoryMB, &r.FPSCap, &r.AvgCores, &r.MaxCores, &r.MaxMemMB,
-		&r.GPUMode, &r.GPUReason, &r.Renderer, &r.Moved, &mv, &r.GPUNote, &r.GPUOrder, &r.CPUNode, &r.Node)
+		&r.GPUMode, &r.GPUReason, &r.Renderer, &r.Moved, &mv, &r.GPUNote, &r.GPUOrder, &r.CPUNode, &r.Node, &r.Notes)
 	r.Created, r.Started, r.Ended, r.LastUsed, r.MovedAt = tm(c), tm(st), tm(en), tm(lu), tm(mv)
 	return r, err
 }
@@ -293,6 +334,105 @@ func (s *Store) Steps(runID string) ([]Step, error) {
 	return out, rows.Err()
 }
 
+// AddNote files a playtester note and returns its number. A note with the
+// same kind, place and text as one already on the run is not filed again
+// (the playtest bot finds the same bug every time it runs); its number is
+// returned with added false.
+func (s *Store) AddNote(nt Note) (n int, added bool, err error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, false, err
+	}
+	defer tx.Rollback()
+	err = tx.QueryRow(`SELECT n FROM notes WHERE run_id=? AND kind=? AND place=? AND text=?`, nt.RunID, nt.Kind, nt.Where, nt.Text).Scan(&n)
+	if err == nil {
+		return n, false, nil
+	}
+	if err != sql.ErrNoRows {
+		return 0, false, err
+	}
+	if err := tx.QueryRow(`SELECT COALESCE(MAX(n),0)+1 FROM notes WHERE run_id=?`, nt.RunID).Scan(&n); err != nil {
+		return 0, false, err
+	}
+	v := 0
+	if nt.Verified {
+		v = 1
+	}
+	if _, err := tx.Exec(`INSERT INTO notes (run_id,n,at,by,source,kind,severity,text,place,shot,step,repro,verified,video,video_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		nt.RunID, n, ms(nt.At), nt.By, nt.Source, nt.Kind, nt.Severity, nt.Text, nt.Where, nt.Shot, nt.Step, nt.Repro, v, nt.Video, nt.VideoAt); err != nil {
+		return 0, false, err
+	}
+	if _, err := tx.Exec(`UPDATE runs SET notes=notes+1 WHERE id=?`, nt.RunID); err != nil {
+		return 0, false, err
+	}
+	return n, true, tx.Commit()
+}
+
+// Notes returns a run's playtester notes in the order they were filed.
+func (s *Store) Notes(runID string) ([]Note, error) {
+	rows, err := s.db.Query(`SELECT run_id,n,at,by,source,kind,severity,text,place,shot,step,repro,verified,video,video_at FROM notes WHERE run_id=? ORDER BY n`, runID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Note
+	for rows.Next() {
+		var nt Note
+		var at int64
+		var v int
+		if err := rows.Scan(&nt.RunID, &nt.N, &at, &nt.By, &nt.Source, &nt.Kind, &nt.Severity, &nt.Text, &nt.Where, &nt.Shot, &nt.Step, &nt.Repro, &v, &nt.Video, &nt.VideoAt); err != nil {
+			return nil, err
+		}
+		nt.At, nt.Verified = tm(at), v == 1
+		out = append(out, nt)
+	}
+	return out, rows.Err()
+}
+
+// VerifyNote marks a note as seen again (by a second person, say).
+func (s *Store) VerifyNote(runID string, n int) (bool, error) {
+	res, err := s.db.Exec(`UPDATE notes SET verified=1 WHERE run_id=? AND n=?`, runID, n)
+	if err != nil {
+		return false, err
+	}
+	k, _ := res.RowsAffected()
+	return k > 0, nil
+}
+
+// PreviousRun is the run of the same game (repo and folder) started just
+// before this one, if any.
+func (s *Store) PreviousRun(r Run) (Run, bool) {
+	p, err := scanRun(s.db.QueryRow(`SELECT `+runCols+` FROM runs WHERE repo=? AND path=? AND created<? AND id<>? ORDER BY created DESC LIMIT 1`, r.Repo, r.Path, ms(r.Created), r.ID))
+	return p, err == nil
+}
+
+// DeleteNote removes one note, e.g. one a person filed by mistake.
+func (s *Store) DeleteNote(runID string, n int) (bool, error) {
+	res, err := s.db.Exec(`DELETE FROM notes WHERE run_id=? AND n=?`, runID, n)
+	if err != nil {
+		return false, err
+	}
+	k, _ := res.RowsAffected()
+	if k > 0 {
+		_, err = s.db.Exec(`UPDATE runs SET notes=MAX(notes-1,0) WHERE id=?`, runID)
+	}
+	return k > 0, err
+}
+
+// LastLogN is the number of a run's newest log line.
+func (s *Store) LastLogN(runID string) int64 {
+	var n int64
+	_ = s.db.QueryRow(`SELECT COALESCE(MAX(n),0) FROM logs WHERE run_id=?`, runID).Scan(&n)
+	return n
+}
+
+// LastSampleN is the number of a run's newest probe row.
+func (s *Store) LastSampleN(runID string) int64 {
+	var n int64
+	_ = s.db.QueryRow(`SELECT COALESCE(MAX(n),0) FROM samples WHERE run_id=?`, runID).Scan(&n)
+	return n
+}
+
 // Level guesses a Godot log line's level.
 func Level(text string) string {
 	t := strings.TrimSpace(text)
@@ -302,8 +442,36 @@ func Level(text string) string {
 		return "error"
 	case strings.HasPrefix(t, "WARNING:"), strings.HasPrefix(t, "USER WARNING:"), strings.HasPrefix(t, "SCRIPT WARNING:"):
 		return "warning"
+	// Exported builds from other engines (build runs):
+	// Unity: "NullReferenceException: ...", native crash reports.
+	case unityException.MatchString(t), strings.HasPrefix(t, "Crash!!!"), strings.Contains(t, "Received signal SIGSEGV"),
+		strings.Contains(t, "Caught signal"), strings.Contains(t, "Native Crash Reporting"):
+		return "error"
+	// Unreal: "LogFoo: Error: ...", fatal errors, failed checks.
+	case strings.HasPrefix(unrealLevel(t), "Error"), strings.Contains(t, "Fatal error:"),
+		strings.Contains(t, "Assertion failed:"), strings.Contains(t, "=== Critical error: ==="):
+		return "error"
+	case unrealLevel(t) == "Warning":
+		return "warning"
 	}
 	return "info"
+}
+
+var (
+	unityException = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.]*Exception(: |$)`)
+	unrealLog      = regexp.MustCompile(`^(?:\[[^\]]*\])*Log[A-Za-z0-9_]+: (Error|Warning|Fatal): `)
+)
+
+// unrealLevel is the verbosity of an Unreal log line ("LogFoo: Error: ..."),
+// or "".
+func unrealLevel(t string) string {
+	if m := unrealLog.FindStringSubmatch(t); m != nil {
+		if m[1] == "Fatal" {
+			return "Error"
+		}
+		return m[1]
+	}
+	return ""
 }
 
 // AddLogs appends log lines and counts errors and warnings on the run.

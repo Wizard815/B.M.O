@@ -49,8 +49,8 @@ BMO_GODOT=4.6.3 ./scripts/build-runner.sh
 ```
 
 Then set `BMO_GODOT=4.6.3` and `BMO_RUNNER_IMAGE=bmo-runner:4.6.3` in `.env`
-and `docker compose up -d`. C# projects need the .NET build of Godot, which
-the runner image does not include yet.
+and `docker compose up -d`. C# games use a second image with Godot .NET:
+see [dotnet.md](dotnet.md).
 
 ## Sharing the server
 

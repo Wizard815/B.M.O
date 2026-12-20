@@ -176,7 +176,7 @@ func (h *workshopHost) request(p PlaceRequest) map[string]any {
 	hours := math.Ceil((life+15*time.Minute).Hours()*10) / 10
 	req := map[string]any{
 		"title":     "B.M.O: " + r.Label + " (" + r.ID + ")",
-		"image":     h.cfg.RunnerImage,
+		"image":     h.cfg.imageFor(r),
 		"cpus":      r.CPUs,
 		"memory_mb": r.MemoryMB,
 		wsGPU:       gpu,

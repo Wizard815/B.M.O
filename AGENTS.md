@@ -62,3 +62,5 @@ Dashboard. Go 1.24, one module, no build step for the page
 - New behaviour gets a test (`go test ./...`), security rules especially.
   Test names: `TestLab_*`, `TestRunner_*`, `TestStore_*`, `TestDocker_*`, `TestMCP_*`.
 - Run `gofmt -w .` before committing.
+
+Where the work stands and what is next (2026-12-24): [HANDOFF.md](HANDOFF.md).

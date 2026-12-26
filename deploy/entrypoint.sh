@@ -9,7 +9,9 @@ set -u
 if [ -n "${BMO_WORKSHOP_URL:-}" ]; then
   exec /usr/local/bin/bmo "$@"
 fi
-dockerd-entrypoint.sh --host="unix://$XDG_RUNTIME_DIR/docker.sock" &
+# "dockerd" first: otherwise the dind script also adds tcp://0.0.0.0:2375 (no TLS),
+# which code in a test run could use to drive B.M.O's Docker.
+dockerd-entrypoint.sh dockerd --host="unix://$XDG_RUNTIME_DIR/docker.sock" &
 docker_pid=$!
 trap 'kill -TERM "$docker_pid" ${lab_pid:+"$lab_pid"} 2>/dev/null' TERM INT
 

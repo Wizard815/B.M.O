@@ -127,6 +127,22 @@ models. It can also start with the run: `"playtest": {"level": "vision"}`.
 | `BMO_VISION_MAX_MINUTES` | `30` | Wall-clock limit for one vision playtest |
 | `BMO_REPORT_MODEL` | (off) | Chat model for the write-up below (old name `BMO_VISION_REPORT_MODEL` still works); see [plans.md](plans.md) |
 
+## GameScaling: the bigger model
+
+[GameScaling](https://github.com/THUSI-Lab/GameScaling) (Apache-2.0) is a
+second family that plays by sight, in 0.8B, 2B, 9B and 27B sizes on
+Qwen3.5. A model whose name has `gamescaling` in it gets its prompt and
+action format; nothing else to set. It works on the `argos` server only.
+
+GGUF: [mradermacher/GameScaling-27B-S3-GGUF](https://huggingface.co/mradermacher/GameScaling-27B-S3-GGUF),
+`Q6_K` (22 GB) with the f16 mmproj fits one 32 GB MI50. Name the Argos model
+for example `gamescaling-27b-s3-q6`, with the same llama-server flags as
+Lumine2 above, and add it to `BMO_VISION_MODELS`.
+
+It learned from far less gameplay than Lumine2 (1,600 h against 8,788 h),
+so bigger may not play better. Tried only with a stand-in server, not yet
+with the real model on llama.cpp: check the first run's unreadable count.
+
 ## The write-up
 
 Lumine2 only presses keys. With `BMO_REPORT_MODEL` set (for example

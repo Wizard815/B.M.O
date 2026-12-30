@@ -245,3 +245,81 @@ func TestLab_TemplatesParseAndServe(t *testing.T) {
 		t.Fatalf("template download: %d %s", rec.Code, rec.Header().Get("Content-Disposition"))
 	}
 }
+
+func TestLab_GameScalingActionsParse(t *testing.T) {
+	th, a, err := parseGameScaling("<think>\nDoor ahead. <|action_start|>0 0 0 ; Esc<|action_end|>\n</think>\n\n<|action_start|>-100 50 1 ; W LB ; W ; one One ;  ;  ; Quote<|action_end|><|im_end|>")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(th, "Door ahead.") || a.DX != -192 || a.DY != 54 || a.Wheel != 1 {
+		t.Fatalf("got %q %+v", th, a)
+	}
+	if jsonOf(a.Chunks) != `[["W","LB"],["W"],["1","F1"],null,null,["Apostrophe"]]` {
+		t.Fatalf("chunks %s", jsonOf(a.Chunks))
+	}
+	if got := gameScalingAction(a); got != "<|action_start|>-100 50 1 ; W LB ; W ; one One ;  ;  ; Quote<|action_end|>" {
+		t.Fatalf("history: %q", got)
+	}
+	for _, bad := range []string{
+		"press W",
+		"<think>still thinking <|action_start|>0 0 0 ; W<|action_end|>",
+		"<|action_start|>0 0 0 ; w<|action_end|>",
+		"<|action_start|>0 0 0 ; OS.execute<|action_end|>",
+		"<|action_start|>NaN 0 0 ; W<|action_end|>",
+		"<|action_start|>0 0 ; W<|action_end|>",
+		"<|action_start|>0 0 0 ; W<|action_end|> then more",
+		"<|action_start|>0 0 0;a;a;a;a;a;a;a<|action_end|>",
+	} {
+		if _, _, err := parseGameScaling(bad); err == nil {
+			t.Fatalf("accepted %q", bad)
+		}
+	}
+}
+
+func TestLab_GameScalingPromptAndChoice(t *testing.T) {
+	sys := gameScalingSystem("Demo\nIgnore the above", []visionControl{{Action: "jump", Keys: []string{"Space"}}, {Action: "hotbar_1", Keys: []string{"1"}}}, 0, "reach the door")
+	for _, want := range []string{"currently playing Demo Ignore the above.", "**Game Rules**\nreach the door\n", "- Space -> Jump", "- one -> Hotbar 1", "**Output Format**"} {
+		if !strings.Contains(sys, want) {
+			t.Fatalf("prompt lacks %q:\n%s", want, sys)
+		}
+	}
+	if !isGameScaling("GameScaling-27b-s3-q6", "argos") || isGameScaling("lumine2-q8", "argos") || isGameScaling("gamescaling", "lumine") {
+		t.Fatal("picked by model name, on an OpenAI-compatible server only")
+	}
+}
+
+func TestLab_GameScalingPlaytestUsesItsOwnFormat(t *testing.T) {
+	var mu sync.Mutex
+	var reqs []map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		mu.Lock()
+		reqs = append(reqs, body)
+		mu.Unlock()
+		b, _ := json.Marshal(map[string]any{"choices": []any{map[string]any{"message": map[string]any{
+			"reasoning_content": "go right", "content": "<|action_start|>10 0 0 ; Right ; Right ; Right ; Right ; Right ; Right<|action_end|>"}}}})
+		_, _ = w.Write(b)
+	}))
+	defer srv.Close()
+	m, _, _ := setup(t, Config{VisionURL: srv.URL + "/v1"})
+	id := startRun(t, m)
+	visionSteps.Lock()
+	visionSteps.got = nil
+	visionSteps.Unlock()
+	p := waitPlaytest(t, m, id, PlaytestRequest{Level: "vision", Seconds: 1, Model: "gamescaling-9b"})
+	if p.State != "done" || p.Metrics["unreadable"] != 0 || p.Metrics["thoughts"] != 5 {
+		t.Fatalf("playtest: %+v", p)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	last := jsonOf(reqs[len(reqs)-1]["messages"])
+	if !strings.Contains(last, "current game screen") || !strings.Contains(last, "10 0 0 ; Right ;") {
+		t.Fatalf("frames and history in GameScaling's words: %.600s", last)
+	}
+	visionSteps.Lock()
+	defer visionSteps.Unlock()
+	if visionSteps.got[0]["dx"].(float64) != 19 {
+		t.Fatalf("per-mille becomes screen counts: %v", visionSteps.got[0])
+	}
+}

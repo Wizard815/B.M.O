@@ -991,7 +991,7 @@ async function runPage(id) {
       $("#ptst").textContent = p.state === "running" ? `The ${lvl} playtest is running (${dur(p.started)})…` :
         p.state === "failed" ? `The ${lvl} playtest stopped: ${p.error}` : `The ${lvl} playtest finished in ${dur(p.started, p.ended)} and found ${p.found} new ${p.found === 1 ? "problem" : "problems"}.`;
       const mt = p.metrics;
-      $("#ptdid").innerHTML = (mt && mt.model ? `<li><b>${esc(mt.model)}:</b> ${mt.steps} steps (${mt.game_seconds} s of game time), ${mt.model_median_s ?? "?"} s a step (median), ${mt.thoughts} thoughts, ${mt.unreadable} unreadable, ${mt.deaths} deaths</li>` : "") + (mt && !mt.model ? `<li><b>${mt.rounds} rounds of ${mt.seconds_each} s:</b> died in ${mt.died_in}${mt.died_in ? ` (fastest 10%: ${mt.died_p10_s} s, median ${mt.died_median_s} s, slowest 10%: ${mt.died_p90_s} s)` : ""}${mt.min_fps_median ? `, lowest FPS median ${mt.min_fps_median}` : ""}</li>` : "") + (p.did || []).map(x => `<li>${esc(x)}</li>`).join("");
+      $("#ptdid").innerHTML = (mt && mt.model ? `<li><b>${esc(mt.model)}:</b> ${mt.steps} steps (${mt.game_seconds} s of game time), ${mt.model_median_s ?? "?"} s a step (median), ${mt.thoughts} thoughts, ${mt.unreadable} unreadable, ${mt.deaths ?? "unknown"} deaths</li>` : "") + (mt && !mt.model ? `<li><b>${mt.rounds} rounds of ${mt.seconds_each} s:</b> died in ${mt.died_in}${mt.died_in ? ` (fastest 10%: ${mt.died_p10_s} s, median ${mt.died_median_s} s, slowest 10%: ${mt.died_p90_s} s)` : ""}${mt.min_fps_median ? `, lowest FPS median ${mt.min_fps_median}` : ""}</li>` : "") + (p.did || []).map(x => `<li>${esc(x)}</li>`).join("");
       if ($("#ptgo")) $("#ptgo").disabled = ptRunning;
     }
     const hist = (d.playtests || []).slice().reverse();

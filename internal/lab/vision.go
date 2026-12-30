@@ -723,6 +723,9 @@ func (t *tester) vision() error {
 	for k, v := range map[string]any{"model": model, "steps": done, "game_seconds": round1(float64(done) / 5), "unreadable": bad, "thoughts": thoughts, "deaths": deaths} {
 		met[k] = v
 	}
+	if t.build {
+		delete(met, "deaths") // played from outside: B.M.O can't see a death
+	}
 	if len(took) > 0 {
 		met["model_median_s"], met["model_p90_s"] = round1(pct(took, .5)), round1(pct(took, .9))
 	}

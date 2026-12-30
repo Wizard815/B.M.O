@@ -167,6 +167,16 @@ type menuReply struct {
 	Why    string  `json:"why"`
 }
 
+// menuAsk is the goal plus what was already done, so the model can see that
+// something didn't work.
+func menuAsk(goal string, tried []string) string {
+	s := "Testing goal: " + oneLine(goal, 600)
+	if n := len(tried); n > 0 {
+		s += "\nAlready done, oldest first: " + strings.Join(tried[max(0, n-6):], "; ") + ".\nIf the menu is still here, do something different."
+	}
+	return s
+}
+
 // step turns a reply into a start step; anything off the list is refused.
 func (r menuReply) step() (startStep, error) {
 	switch {
@@ -180,7 +190,7 @@ func (r menuReply) step() (startStep, error) {
 	return startStep{}, fmt.Errorf("the menu model picked nothing on the list")
 }
 
-func (m *Manager) lookAtMenu(ctx context.Context, frame, goal string) (menuReply, error) {
+func (m *Manager) lookAtMenu(ctx context.Context, frame, goal string, tried []string) (menuReply, error) {
 	var r menuReply
 	base, key := m.cfg.chatURL()
 	body, _ := json.Marshal(map[string]any{
@@ -188,7 +198,7 @@ func (m *Manager) lookAtMenu(ctx context.Context, frame, goal string) (menuReply
 		"messages": []any{
 			map[string]any{"role": "system", "content": menuPrompt},
 			map[string]any{"role": "user", "content": []any{
-				map[string]any{"type": "text", "text": "Testing goal: " + oneLine(goal, 600)},
+				map[string]any{"type": "text", "text": menuAsk(goal, tried)},
 				map[string]any{"type": "image_url", "image_url": map[string]any{"url": "data:image/jpeg;base64," + frame}},
 			}},
 		},
@@ -238,9 +248,10 @@ func (m *Manager) lookAtMenu(ctx context.Context, frame, goal string) (menuReply
 // getIntoGame asks the menu model what's on screen and does it until the
 // model says it is play. It returns the last frame and why to stop, if so.
 func (t *tester) getIntoGame(frame, goal string, width, turns int) (string, string) {
-	bad := 0
+	bad, blocked := 0, 0
+	var tried []string
 	for i := 0; i < turns && t.ctx.Err() == nil; i++ {
-		r, err := t.m.lookAtMenu(t.ctx, frame, goal)
+		r, err := t.m.lookAtMenu(t.ctx, frame, goal, tried)
 		if err != nil {
 			t.did("Menu model: %s", clip(err.Error(), 200))
 			if bad++; bad >= 3 {
@@ -253,6 +264,18 @@ func (t *tester) getIntoGame(frame, goal string, width, turns int) (string, stri
 			t.did("Menu model: in the game (%s)", clip(oneLine(r.Why, 120), 120))
 			return frame, ""
 		case "blocked":
+			// Small models call a loading screen blocked; believe it twice.
+			if blocked++; blocked < 2 {
+				s := startStep{Do: "wait", Secs: waitSteps / 5}
+				f, err := t.menuStep(s, width)
+				if err != nil {
+					return frame, "stopped: " + clip(err.Error(), 200)
+				}
+				if f != "" {
+					frame = f
+				}
+				continue
+			}
 			t.note("control", "the playtest can't get past this screen by itself: "+clip(oneLine(r.Why, 200), 200), "", t.shot("vision"))
 			return frame, "stopped: blocked before gameplay"
 		}
@@ -260,6 +283,17 @@ func (t *tester) getIntoGame(frame, goal string, width, turns int) (string, stri
 		if err != nil {
 			t.did("Menu model: %v", err)
 			s = startStep{Do: "wait", Secs: waitSteps / 5}
+		}
+		if s.Do != "wait" {
+			// The same click or key twice didn't get in: try the next of
+			// these instead of pressing it for ever.
+			if n := countOf(tried, s.text()); n >= 2 {
+				others := []string{"Enter", "Space", "Escape"}
+				s = startStep{Do: "press", Key: others[(n+i)%len(others)]}
+			}
+			tried = append(tried, s.text())
+		} else {
+			blocked = 0
 		}
 		t.did("Menu model: %s screen, %s (%s)", clip(r.Screen, 20), s.text(), clip(oneLine(r.Why, 120), 120))
 		f, err := t.menuStep(s, width)
@@ -272,6 +306,16 @@ func (t *tester) getIntoGame(frame, goal string, width, turns int) (string, stri
 	}
 	t.note("control", fmt.Sprintf("the playtest never got from the menus into gameplay in %d tries", turns), "", t.shot("vision"))
 	return frame, "stopped: never reached gameplay"
+}
+
+func countOf(list []string, s string) int {
+	n := 0
+	for _, x := range list {
+		if x == s {
+			n++
+		}
+	}
+	return n
 }
 
 func (s startStep) text() string {

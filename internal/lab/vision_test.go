@@ -406,3 +406,10 @@ func TestLab_VisionGetsThroughTheMenuAndSkipsTheLoopGuard(t *testing.T) {
 		t.Fatalf("start step then the menu click: %s %v", clicked, visionSteps.got[0])
 	}
 }
+
+func TestLab_MenuModelIsToldWhatItTried(t *testing.T) {
+	got := menuAsk("play", []string{"click 50% 50%", "click 50% 50%"})
+	if !strings.Contains(got, "click 50% 50%") || !strings.Contains(got, "something different") || menuAsk("play", nil) != "Testing goal: play" {
+		t.Fatal(got)
+	}
+}

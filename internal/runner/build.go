@@ -946,6 +946,14 @@ func (b *Build) vstep(ctx context.Context, cfg map[string]any) (map[string]any, 
 	dx, dy, wheel := cfgInt(cfg, "dx", 0), cfgInt(cfg, "dy", 0), cfgInt(cfg, "wheel", 0)
 	_ = b.X.NoRepeat()
 	b.Thaw()
+	// "at" puts the cursor at a share of the screen before this step's keys.
+	if at, ok := cfg["at"].([]any); ok && len(at) == 2 {
+		x, okx := at[0].(float64)
+		y, oky := at[1].(float64)
+		if img, err := b.X.Shot(); okx && oky && err == nil && x >= 0 && x <= 1 && y >= 0 && y <= 1 {
+			_ = b.X.Do("mousemove", fmt.Sprint(int(x*float64(img.Bounds().Dx()-1))), fmt.Sprint(int(y*float64(img.Bounds().Dy()-1))))
+		}
+	}
 	for i := 0; i < 6; i++ {
 		b.hold(chunks[i])
 		if i == 0 {

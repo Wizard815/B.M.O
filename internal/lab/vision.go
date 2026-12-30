@@ -333,6 +333,9 @@ func (c *visionClient) ask(ctx context.Context, system, frame string) (visionRep
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Argos-Priority", "low")
+	// A paused game sends near-identical requests; Argos would call that a
+	// loop. The step, time and stuck limits here stop a real one.
+	req.Header.Set("X-Argos-Loop-Guard", "off")
 	if c.key != "" {
 		req.Header.Set("Authorization", "Bearer "+c.key)
 	}
@@ -525,6 +528,12 @@ func (t *tester) vision() error {
 	if strings.TrimSpace(goal) == "" {
 		goal = "Play this game like a new player: find out what to do, explore, and try to make progress."
 	}
+	if given, _ := parseControls(t.req.Controls); len(given) > 0 {
+		st.Controls = given
+	} else if len(st.Controls) == 0 {
+		st.Controls = buildControls()
+		st.Buttons = max(st.Buttons, 1)
+	}
 	system := visionSystem(game, controlsText(st.Controls, st.Buttons), t.req.Mode, goal)
 	c := &visionClient{url: cfg.VisionURL, key: cfg.VisionKey, server: cfg.VisionServer, model: model, mode: t.req.Mode, history: hist,
 		hc: &http.Client{Timeout: 5 * time.Minute}}
@@ -543,6 +552,25 @@ func (t *tester) vision() error {
 	}
 	deadline := time.Now().Add(time.Duration(maxWall) * time.Minute)
 	frame := st.Frame
+	stop := ""
+	steps0, _ := parseStart(t.req.Start)
+	for _, s := range steps0 {
+		t.did("Start step: %s", s.text())
+		f, err := t.menuStep(s, width)
+		if err != nil {
+			stop = "stopped: " + clip(err.Error(), 200)
+			break
+		}
+		if f != "" {
+			frame = f
+		}
+	}
+	menu := cfg.MenuModel != "" && frame != ""
+	if menu && stop == "" {
+		frame, stop = t.getIntoGame(frame, goal, width, menuTurns)
+		c.reset()
+	}
+	unstuck, quiet := 0, 0
 	rec := playRecord{Game: game, Goal: goal, Model: model}
 	if frame != "" {
 		rec.Frames = append(rec.Frames, frame)
@@ -554,10 +582,9 @@ func (t *tester) vision() error {
 	same, lastFrame := 0, ""
 	started := time.Now()
 	done := 0
-	stop := ""
 	pressed := map[string]int{}
 	idle := 0
-	for i := 0; i < steps; i++ {
+	for i := 0; i < steps && stop == ""; i++ {
 		if time.Now().After(deadline) {
 			stop = fmt.Sprintf("stopped at the %d-minute limit (BMO_VISION_MAX_MINUTES)", maxWall)
 			break
@@ -658,6 +685,24 @@ func (t *tester) vision() error {
 			if i == steps/2 {
 				mid = o.Frame
 			}
+		}
+		if acted && same == 0 {
+			quiet = 0
+		} else {
+			quiet++
+		}
+		if menu && quiet >= stuckSteps {
+			quiet = 0
+			if unstuck++; unstuck > maxUnstick {
+				t.note("glitch", fmt.Sprintf("stuck: nothing happened for %d s of play, %d times (%s)", stuckSteps/5, unstuck, model), "", t.shot("vision"))
+				stop = "stopped: stuck"
+				break
+			}
+			t.did("Nothing has happened for %d s; asking the menu model", stuckSteps/5)
+			if frame, stop = t.getIntoGame(frame, goal, width, 5); stop != "" {
+				break
+			}
+			c.reset()
 		}
 		if same == 50 { // 10 s of game time, the picture never changed
 			t.note("glitch", fmt.Sprintf("the screen didn't change for 10 s while the model played (%s); stuck or soft-locked?", model), "", t.shot("vision"))

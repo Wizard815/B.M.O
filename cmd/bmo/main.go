@@ -95,6 +95,7 @@ func main() {
 		VisionMaxMinutes: envInt("BMO_VISION_MAX_MINUTES", 30),
 		ModelURL:         env("BMO_MODEL_URL", ""),
 		ModelKey:         env("BMO_MODEL_KEY", ""),
+		MenuModel:        env("BMO_MENU_MODEL", ""),
 		ReportModel:      report,
 		HelperModel:      env("BMO_HELPER_MODEL", report),
 		WatchModel:       env("BMO_WATCH_MODEL", report),

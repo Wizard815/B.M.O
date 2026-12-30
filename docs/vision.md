@@ -143,6 +143,25 @@ It learned from far less gameplay than Lumine2 (1,600 h against 8,788 h),
 so bigger may not play better. Tried only with a stand-in server, not yet
 with the real model on llama.cpp: check the first run's unreadable count.
 
+## Getting into the game
+
+The players learned gameplay, not loading screens or menus. Two ways in:
+
+- **Start steps** (`start`), one a line: `wait 10`, `click 50 62` (percent
+  across and down), `press Enter`. Use them for a known menu.
+- **A menu model** (`BMO_MENU_MODEL`, any vision chat model on Argos). Before
+  play it looks at the screen and picks wait, one click or one key, until it
+  says the game is being played. If nothing happens for 5 s of play it looks
+  again, at most 3 times, then the playtest stops as stuck. It can't type, so
+  it stops at a password screen.
+
+An exported build has no input map B.M.O can read, so the player is told the
+usual PC keys. Give the real ones with `controls` (`Jump: Space`, one a line).
+
+Every playtest model call sends `X-Argos-Loop-Guard: off`: a paused game
+sends near-identical requests, and Argos would call that a loop. The step,
+time and stuck limits here stop a real one. Other apps keep the guard.
+
 ## The write-up
 
 Lumine2 only presses keys. With `BMO_REPORT_MODEL` set (for example

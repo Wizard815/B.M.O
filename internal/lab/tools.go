@@ -176,6 +176,8 @@ func LabTools() []mcp.Tool {
 				"goal":      str("For level vision: what the model should try, in plain words, e.g. \"get past the first gap and reach the door\"."),
 				"mode":      map[string]any{"type": "string", "enum": []string{"adaptive", "instant"}, "description": "For level vision: adaptive (thinks when it needs to, default) or instant (actions only, faster)."},
 				"game":      str("For level vision: the game's name for the model. Default: the project's name."),
+				"start":     str("For level vision: steps to get into the game first, one a line: wait 10, click 50 62 (percent across and down), press Enter."),
+				"controls":  str("For level vision on an exported build: its keys, one a line, e.g. Jump: Space."),
 				"seconds":   map[string]any{"type": "integer", "description": "How long to mash buttons, 3 to 120. Default 20."},
 				"todo":      str("For level todo: the steps, one a line, e.g. \"click Start\\nhold Right 2\\nsee Level 1\\ncheck Player:health == 100\"."),
 				"script":    str("For level advanced: a GDScript playtest, extends RefCounted with func play(bot). bot has hold, press, click, click_at, type_text, wait, see, node, player, fps, expect(ok, kind, text) and note(kind, text). Default: the game's res://bmo/playtest.gd, if it has one."),

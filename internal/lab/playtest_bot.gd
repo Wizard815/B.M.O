@@ -909,6 +909,14 @@ class Bot extends RefCounted:
 		var wheel := int(cfg.get("wheel", 0))
 		var per: int = maxi(1, int(round(Engine.physics_ticks_per_second / 30.0)))
 		tree.paused = false
+		var at: Array = cfg.get("at", [])
+		if at.size() == 2:
+			cursor = Vector2(clampf(float(at[0]), 0.0, 1.0), clampf(float(at[1]), 0.0, 1.0)) * vp
+			var am := InputEventMouseMotion.new()
+			am.position = tree.root.get_final_transform() * cursor
+			am.global_position = am.position
+			Input.parse_input_event(am)
+			await tree.process_frame
 		for i in 6:
 			var want: Array = []
 			if i < chunks.size() and chunks[i] is Array:

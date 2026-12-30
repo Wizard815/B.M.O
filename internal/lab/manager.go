@@ -113,6 +113,9 @@ type Config struct {
 	// ReportModel writes up every playtest (levels 1, 2, 3 and 5)
 	// afterwards; "" = no write-ups.
 	ReportModel string
+	// MenuModel is a general vision model that gets a vision playtest past
+	// loading screens and menus, and looks again when it is stuck; "" = off.
+	MenuModel string
 	// HelperModel suggests to-do lists from what B.M.O sees (default ReportModel).
 	HelperModel string
 	// WatchModel picks the next test after a plan run, from a fixed

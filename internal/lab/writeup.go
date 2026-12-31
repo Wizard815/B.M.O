@@ -34,8 +34,9 @@ type playRecord struct {
 	Thoughts                       []string // "12.4 s: I need to jump the gap"
 	Deaths                         []float64
 	Keys                           string
-	Frames                         []string // JPEG base64, oldest first
-	Did                            []string // what the tester did (levels 1 to 3)
+	Frames                         []string  // JPEG base64, oldest first
+	FrameAt                        []float64 // game seconds of each frame (level 5)
+	Did                            []string  // what the tester did (levels 1 to 3)
 	Metrics                        map[string]any
 }
 
@@ -60,7 +61,9 @@ var levelWords = map[string]string{
 }
 
 const writeupSystem = `You are a game playtester writing feedback for the game's developer.
-An automated tester just played the game. It was %s. You get the record of that session: what the tester did, deaths, errors, challenge counts, notes B.M.O's checks already made, and a few screenshots (start, middle, end).
+An automated tester just played the game. It was %s. You get the record of that session: what the tester did, deaths, errors, challenge counts, notes B.M.O's checks already made, and screenshots from the start to the end, oldest first.
+
+First look at every screenshot in order and at the last one most: it shows how the session ended (for example a game over, a win or a menu). Say that in the summary. The screenshots are the truth when the player's thoughts disagree with them.
 
 Write what a careful human tester would tell the developer: what worked, what was confusing, where the player got stuck or died, visual problems you can see in the screenshots, controls that seemed not to respond, and challenges that look too hard or too easy.
 Only write what the record or the screenshots show. Don't repeat B.M.O's notes. A bot or model that clearly didn't understand the game is not the game's fault: say so once.
@@ -70,6 +73,27 @@ Answer with JSON only, no other text:
 {"summary": "2 to 4 plain sentences", "worked": ["short things that worked"], "test_fixes": ["step 3: the button is called Start, not Play"], "notes": [{"kind": "<kind>", "severity": "minor|major|blocker", "text": "one or two plain sentences", "at_s": <game seconds or 0>}]}
 At most 8 notes. Kinds:
 %s`
+
+// writeupFrames is the most screenshots a level 5 write-up gets.
+const writeupFrames = 8
+
+// smallJPEG scales a base64 JPEG down to width, so that many screenshots fit
+// a small model. A frame it cannot read stays as it is.
+func smallJPEG(b64 string, width int) string {
+	raw, err := base64.StdEncoding.DecodeString(b64)
+	if err != nil {
+		return b64
+	}
+	src, err := jpeg.Decode(bytes.NewReader(raw))
+	if err != nil || src.Bounds().Dx() <= width {
+		return b64
+	}
+	out, err := scaledJPEG(src, width)
+	if err != nil {
+		return b64
+	}
+	return out
+}
 
 // writeUp asks the report model about a playtest and files its notes.
 func (t *tester) writeUp(rec playRecord) {
@@ -158,7 +182,10 @@ func (t *tester) writeUp(rec playRecord) {
 		b.WriteString("  " + th + "\n")
 	}
 	content := []any{map[string]any{"type": "text", "text": b.String()}}
-	for _, f := range rec.Frames {
+	for i, f := range rec.Frames {
+		if i < len(rec.FrameAt) {
+			content = append(content, map[string]any{"type": "text", "text": fmt.Sprintf("Screenshot %d of %d, %.1f s in:", i+1, len(rec.Frames), rec.FrameAt[i])})
+		}
 		content = append(content, map[string]any{"type": "image_url", "image_url": map[string]any{"url": "data:image/jpeg;base64," + f}})
 	}
 
@@ -316,6 +343,11 @@ func shotJPEG(path string, width int) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return scaledJPEG(src, width)
+}
+
+// scaledJPEG is src at most width wide, as a base64 JPEG.
+func scaledJPEG(src image.Image, width int) (string, error) {
 	b := src.Bounds()
 	w, h := b.Dx(), b.Dy()
 	if w > width {

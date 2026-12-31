@@ -580,10 +580,15 @@ func (t *tester) vision() error {
 	}
 	unstuck, quiet := 0, 0
 	rec := playRecord{Game: game, Goal: goal, Model: model}
-	if frame != "" {
-		rec.Frames = append(rec.Frames, frame)
+	// Screenshots for the write-up: the first, then evenly through the play.
+	keep := func(f string, at float64) {
+		if f != "" && t.m.cfg.ReportModel != "" {
+			rec.Frames = append(rec.Frames, smallJPEG(f, 640))
+			rec.FrameAt = append(rec.FrameAt, round1(at))
+		}
 	}
-	mid := ""
+	keep(frame, 0)
+	every := max(1, steps/(writeupFrames-1))
 	met0 := map[string]any{}
 	var took []float64
 	bad, badRun, thoughts, deaths := 0, 0, 0, 0
@@ -690,8 +695,8 @@ func (t *tester) vision() error {
 				same = 0
 			}
 			lastFrame, frame = o.Frame, o.Frame
-			if i == steps/2 {
-				mid = o.Frame
+			if (i+1)%every == 0 && len(rec.Frames) < writeupFrames-1 {
+				keep(o.Frame, float64(i+1)/5)
 			}
 		}
 		if acted && same == 0 {
@@ -767,12 +772,7 @@ func (t *tester) vision() error {
 	}
 	t.did("Played %.1f s of game time in %d steps; the model took %.1f s a step (median)", float64(done)/5, done, pct(took, .5))
 	rec.Seconds, rec.Steps, rec.Idle, rec.Stop = float64(done)/5, done, idle, stop
-	if mid != "" {
-		rec.Frames = append(rec.Frames, mid)
-	}
-	if lastFrame != "" && lastFrame != mid {
-		rec.Frames = append(rec.Frames, lastFrame)
-	}
+	keep(lastFrame, rec.Seconds) // how it ended
 	t.writeUp(rec)
 	return nil
 }

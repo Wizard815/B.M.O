@@ -65,6 +65,10 @@ B.M.O copies the official server on llama.cpp. You do not set these:
 - A thought is forced on the first step, every 6 s of game time, and after
   1 s with nothing pressed.
 
+Both model families: when the picture barely changes for 3 s of game time
+(for example the hero walks into a wall), B.M.O drops the recent actions from
+the history. The model then looks again. Lumine2 thinks first.
+
 You must set one thing in llama-server:
 
 - **Use a chat template without the `<think>` block.** The template in the

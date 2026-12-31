@@ -579,6 +579,8 @@ func (t *tester) vision() error {
 		c.reset()
 	}
 	unstuck, quiet := 0, 0
+	var view sameView
+	replans := 0
 	rec := playRecord{Game: game, Goal: goal, Model: model}
 	// Screenshots for the write-up: the first, then evenly through the play.
 	keep := func(f string, at float64) {
@@ -699,6 +701,12 @@ func (t *tester) vision() error {
 				keep(o.Frame, float64(i+1)/5)
 			}
 		}
+		if o.Frame != "" && view.stuck(o.Frame) {
+			c.replan()
+			if replans++; replans <= 5 {
+				t.did("The picture has not changed for %d s; the model looks again", stuckLook/5)
+			}
+		}
 		if acted && same == 0 {
 			quiet = 0
 		} else {
@@ -745,7 +753,7 @@ func (t *tester) vision() error {
 	t.m.mu.Lock()
 	t.p.Metrics = met
 	t.m.mu.Unlock()
-	met["idle_steps"] = idle
+	met["idle_steps"], met["replans"] = idle, replans
 	if stop != "" {
 		t.did("%s", stop)
 	}

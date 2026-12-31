@@ -70,7 +70,8 @@ You must set one thing in llama-server:
 - **Use a chat template without the `<think>` block.** The template in the
   GGUF puts an empty `<think></think>` before each reply. Lumine2 never saw
   that block, and it then stops playing well. Take the template from
-  llama-server's `/props`, remove the `<think>` lines, and pass the file with
+  llama-server's `/props`, remove every mention of `<think>` and `</think>` (the
+  `<think>` blocks alone are not enough), and pass the file with
   `--chat-template-file`. Check the result with `/apply-template`.
 
 Two Argos models, so a person can pick speed or quality:

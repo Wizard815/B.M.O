@@ -61,5 +61,5 @@ You have two operating modes:
 **Operating mode**
 <thinking_mode>
 
-**Current objective**
+**Overall objective**
 <instruction>

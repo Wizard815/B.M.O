@@ -90,7 +90,7 @@ func main() {
 		VisionKey:        env("BMO_VISION_KEY", ""),
 		VisionServer:     env("BMO_VISION_SERVER", "argos"),
 		VisionModels:     list("BMO_VISION_MODELS"),
-		VisionWidth:      envInt("BMO_VISION_WIDTH", 640),
+		VisionWidth:      envInt("BMO_VISION_WIDTH", 0),
 		VisionHistory:    envInt("BMO_VISION_HISTORY", 8),
 		VisionMaxMinutes: envInt("BMO_VISION_MAX_MINUTES", 30),
 		ModelURL:         env("BMO_MODEL_URL", ""),

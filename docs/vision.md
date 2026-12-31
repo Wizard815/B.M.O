@@ -51,10 +51,27 @@ then every model the server offers, Lumine ones first.
 ### Lumine2 on Argos (MI50)
 
 Use the GGUF from [AtomicChat/Lumine2-GGUF](https://huggingface.co/AtomicChat/Lumine2-GGUF)
-with its `mmproj-Lumine2.gguf`. The MI50's HBM2 (about 1 TB/s) is what
-makes the per-step token output quick; the frame prefill is the slow part,
-so keep `BMO_VISION_WIDTH` at 640 (about a quarter of the image tokens of
-720p).
+with its `mmproj-Lumine2.gguf`, or
+[mradermacher/Lumine2-EN-GGUF](https://huggingface.co/mradermacher/Lumine2-EN-GGUF)
+to get thoughts in English.
+
+B.M.O copies the official server on llama.cpp. You do not set these:
+
+- Frames are 1280 pixels wide, the size the model learned from.
+- Temperature 1.0 and top-p 0.99. At llama.cpp's defaults the model picks
+  "press nothing" again and again.
+- Turns with a thought stay in the history. The other frames are a window of
+  `BMO_VISION_HISTORY`.
+- A thought is forced on the first step, every 6 s of game time, and after
+  1 s with nothing pressed.
+
+You must set one thing in llama-server:
+
+- **Use a chat template without the `<think>` block.** The template in the
+  GGUF puts an empty `<think></think>` before each reply. Lumine2 never saw
+  that block, and it then stops playing well. Take the template from
+  llama-server's `/props`, remove the `<think>` lines, and pass the file with
+  `--chat-template-file`. Check the result with `/apply-template`.
 
 Two Argos models, so a person can pick speed or quality:
 
@@ -67,16 +84,14 @@ The llama-server line for each (paths as in Argos's models folder):
 
 ```sh
 llama-server -m /models/Lumine2-Q8_0.gguf --mmproj /models/mmproj-Lumine2.gguf \
-  -ngl 99 -c 16384 -fa on -sp --temp 0.6 --jinja
+  -ngl 99 -c 32768 -fa on -sp --jinja --chat-template-file /models/lumine2.jinja
 ```
 
 - **`-sp` (`--special`) is required.** Lumine2 answers with special tokens
   (`<|action_start|>`, `<|action_sep|>`, ...). Without `-sp`, llama-server
   drops them and every action is unreadable; B.M.O stops after 20 of them
   and says so.
-- `-c 16384` holds 8 frames at 640 px with room for thoughts.
-- Lumine2 (this GGUF) usually thinks in Chinese. Lumine2-EN thinks in
-  English; when a GGUF of it exists, add it the same way as a third model.
+- `-c 32768` holds 8 frames at 1280 px, 4 thought turns and the reply.
 
 Then point B.M.O at Argos:
 
@@ -122,7 +137,7 @@ models. It can also start with the run: `"playtest": {"level": "vision"}`.
 | `BMO_VISION_KEY` | | Bearer key for it |
 | `BMO_VISION_SERVER` | `argos` | `argos` or `lumine` (above) |
 | `BMO_VISION_MODELS` | | Models offered first; the first is the default |
-| `BMO_VISION_WIDTH` | `640` | Frame width sent to the model |
+| `BMO_VISION_WIDTH` | `0` | Frame width sent to the model. 0 is 1280 for Lumine2 and 640 for GameScaling |
 | `BMO_VISION_HISTORY` | `8` | Frames of history on an `argos` server |
 | `BMO_VISION_MAX_MINUTES` | `30` | Wall-clock limit for one vision playtest |
 | `BMO_REPORT_MODEL` | (off) | Chat model for the write-up below (old name `BMO_VISION_REPORT_MODEL` still works); see [plans.md](plans.md) |

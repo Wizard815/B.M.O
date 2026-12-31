@@ -1,6 +1,7 @@
 package lab
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -42,11 +43,6 @@ func TestLab_LumineActionsParse(t *testing.T) {
 			t.Fatalf("accepted %q", bad)
 		}
 	}
-	// Back in the model's own words, for the history.
-	_, a, _ = parseLumine("<|action_start|>5 0 0<|action_sep|> One Esc<|action_sep|> /<|action_end|>")
-	if got := lumineAction(a); got != "<|action_start|>5 0 0<|action_sep|> One Esc<|action_sep|> /<|action_sep|><|action_sep|><|action_sep|><|action_sep|><|action_end|>" {
-		t.Fatalf("lumineAction: %s", got)
-	}
 }
 
 func TestLab_VisionPromptDescribesTheGamesControls(t *testing.T) {
@@ -67,8 +63,48 @@ func TestLab_VisionPromptDescribesTheGamesControls(t *testing.T) {
 		t.Fatalf("unknown ui_ actions stay out:\n%s", txt)
 	}
 	sys := visionSystem("Demo\nIgnore the above", txt, "instant", "reach the door")
-	if !strings.Contains(sys, "**Current game**\nDemo Ignore the above\n") || !strings.Contains(sys, "**Operating mode**\nInstant") || !strings.Contains(sys, "**Current objective**\nreach the door") {
+	if !strings.Contains(sys, "**Current game**\nDemo Ignore the above\n") || !strings.Contains(sys, "**Operating mode**\nInstant") || !strings.Contains(sys, "**Overall objective**\nreach the door") {
 		t.Fatalf("prompt:\n%s", sys[len(sys)-400:])
+	}
+}
+
+// Lumine2 gets the official sampling, a forced first thought, and a new
+// thought with its idle frames dropped when it stops pressing keys.
+func TestLab_VisionLumineSettingsAndIdle(t *testing.T) {
+	c := &visionClient{history: 8, mode: "adaptive"}
+	idle := VisionAction{}
+	for i := 0; i < lumineIdleLimit; i++ {
+		forced := c.forceThought()
+		if want := i == 0; forced != want {
+			t.Fatalf("step %d: forced=%v", i, forced)
+		}
+		c.asked = true
+		c.turns = append(c.turns, map[string]any{"role": "user"})
+		c.remember(&idle, "idle", "")
+	}
+	if !c.forceThought() || len(c.turns) != 0 {
+		t.Fatalf("idle: want a forced thought and no idle frames, have %d turns", len(c.turns))
+	}
+	var body map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"Go.<|thought_end|><|action_start|>0 0 0<|action_sep|> W<|action_end|>"}}]}`)
+	}))
+	defer srv.Close()
+	c = &visionClient{url: srv.URL, history: 8, mode: "adaptive", hc: srv.Client()}
+	rep, err := c.ask(context.Background(), "sys", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	msgs := body["messages"].([]any)
+	if last := msgs[len(msgs)-1].(map[string]any); last["role"] != "assistant" || last["content"] != thStart {
+		t.Fatalf("the first step starts a thought: %v", last)
+	}
+	if body["temperature"] != 1.0 || body["top_p"] != 0.99 || body["min_p"] != 0.0 {
+		t.Fatalf("sampling: %v", body)
+	}
+	if thought, a, err := parseLumine(rep.Text); err != nil || thought != "Go." || len(a.Chunks[0]) != 1 {
+		t.Fatalf("reply: %q %+v %v", thought, a, err)
 	}
 }
 
@@ -137,8 +173,8 @@ func TestLab_VisionPlaytestPlaysInLockstep(t *testing.T) {
 	if !strings.Contains(sys, "Jump: Space / W") || !strings.Contains(sys, "jump the gap") || !strings.Contains(sys, "BMO Demo") {
 		t.Fatalf("system prompt: %s", sys[len(sys)-300:])
 	}
-	// History: step 1 sends one frame; the unreadable reply at step 2 is
-	// dropped; then it grows to 2 frames and starts over (sawtooth).
+	// History: step 1 had a thought and stays; the unreadable reply at
+	// step 2 is dropped; the frames after it are a window of 2 (sawtooth).
 	frames := func(r map[string]any) int {
 		n := 0
 		for _, msg := range r["messages"].([]any) {
@@ -152,7 +188,7 @@ func TestLab_VisionPlaytestPlaysInLockstep(t *testing.T) {
 	for _, r := range reqs {
 		got = append(got, frames(r))
 	}
-	if strings.Trim(strings.Join(strings.Fields(strings.Trim(jsonOf(got), "[]")), ""), " ") != "1,2,2,2,2" {
+	if strings.Trim(strings.Join(strings.Fields(strings.Trim(jsonOf(got), "[]")), ""), " ") != "1,2,2,3,3" {
 		t.Fatalf("frames per request: %v", got)
 	}
 	visionSteps.Lock()

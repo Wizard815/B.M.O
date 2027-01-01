@@ -70,6 +70,7 @@ func main() {
 		DataDir:           env("BMO_DATA", "/data"),
 		PublicURL:         env("BMO_PUBLIC_URL", "http://localhost:8070"),
 		Token:             env("BMO_TOKEN", ""),
+		NoSweep:           env("BMO_SWEEP", "") == "off",
 		ReadToken:         env("BMO_READ_TOKEN", ""),
 		Open:              env("BMO_OPEN", "") == "1",
 		DockerHost:        env("BMO_DOCKER_HOST", "tcp://bmo-docker:2375"),

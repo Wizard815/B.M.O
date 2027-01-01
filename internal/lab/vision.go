@@ -548,14 +548,22 @@ func (t *tester) vision() error {
 		st.Controls = buildControls()
 		st.Buttons = max(st.Buttons, 1)
 	}
-	system := visionSystem(game, controlsText(st.Controls, st.Buttons), t.req.Mode, goal)
+	systemFor := func(goal string) string {
+		return visionSystem(game, controlsText(st.Controls, st.Buttons), t.req.Mode, goal)
+	}
 	c := &visionClient{url: cfg.VisionURL, key: cfg.VisionKey, server: cfg.VisionServer, model: model, mode: t.req.Mode, history: hist,
 		hc: &http.Client{Timeout: 5 * time.Minute}}
 	parse := parseLumine
 	if c.gs = isGameScaling(model, cfg.VisionServer); c.gs {
 		parse = parseGameScaling
-		system = gameScalingSystem(game, st.Controls, st.Buttons, goal)
+		systemFor = func(goal string) string { return gameScalingSystem(game, st.Controls, st.Buttons, goal) }
 		c.history = min(c.history, gsHistory)
+	}
+	system := systemFor(goal)
+	var g *guide
+	if t.req.Planner != "" {
+		g = t.newGuide(game, goal)
+		t.did("%s plans what to do next, every %d s of game time", g.model, guideEvery/5)
 	}
 	t.did("Playing by sight with %s (%s, %s server), %d s of game time in 200 ms steps; the game waits while the model looks", model, map[bool]string{true: "instant", false: "adaptive thinking"}[t.req.Mode == "instant"], orDefault(cfg.VisionServer, "argos"), t.req.Seconds)
 
@@ -613,6 +621,16 @@ func (t *tester) vision() error {
 		if t.ctx.Err() != nil {
 			stop = "stopped: the playtest ran out of time"
 			break
+		}
+		if g != nil && i%guideEvery == 0 {
+			if now, gerr := g.ask(t.ctx, float64(i)/5, frame, rec.Thoughts); gerr == nil {
+				system = systemFor(guidedGoal(goal, now))
+				if g.plans <= 60 {
+					t.did("🧭 %.1f s: %s", float64(i)/5, now)
+				}
+			} else if g.failed <= 3 {
+				t.did("✗ the planner: %s", clip(gerr.Error(), 200))
+			}
 		}
 		rep, err := c.ask(t.ctx, system, frame)
 		if err != nil {
@@ -760,6 +778,9 @@ func (t *tester) vision() error {
 	t.p.Metrics = met
 	t.m.mu.Unlock()
 	met["idle_steps"], met["replans"] = idle, replans
+	if g != nil {
+		met["planner"], met["plans"], met["plans_failed"] = g.model, g.plans, g.failed
+	}
 	if stop != "" {
 		t.did("%s", stop)
 	}

@@ -66,6 +66,9 @@ type PlaytestRequest struct {
 	// only) for Lumine2 and GameScaling; plan (turns of clicks and waiting, for
 	// a general vision model) or watch (nobody plays: the control).
 	Mode string `json:"mode"`
+	// Planner (adaptive and instant): a general vision model that looks every
+	// few seconds of game time and tells the game-playing model what to do next.
+	Planner string `json:"planner,omitempty"`
 	// For plan and watch: the text the game shows when it is won or lost, how
 	// fast the game may run while waiting (1 to 8), and whether to ignore
 	// what the player learned in earlier tries.
@@ -154,6 +157,12 @@ func checkPlaytest(r *PlaytestRequest) ([]todoStep, error) {
 		}
 		if req.Speed < 0 || req.Speed > 8 {
 			return nil, fmt.Errorf("speed must be from 1 to 8")
+		}
+		if req.Planner = strings.TrimSpace(req.Planner); len(req.Planner) > 200 {
+			return nil, fmt.Errorf("planner is too long")
+		}
+		if req.Planner != "" && turnModes[req.Mode] {
+			return nil, fmt.Errorf("planner goes with a game-playing model (mode adaptive or instant); in plan mode set model instead")
 		}
 		if turnModes[req.Mode] {
 			if req.Seconds == 0 {

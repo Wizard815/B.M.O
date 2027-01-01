@@ -38,6 +38,19 @@ RB and MB click where B.M.O's cursor is. The controls the model is told
 about come from the game's InputMap ("Jump: Space / W"), so no prompt has to
 be written per game.
 
+## A planner beside the game model
+
+A game model presses the buttons well but thinks a fraction of a second
+ahead. Name a second, general vision model as `planner` and it looks at the
+screen every 5 s of game time and says what to do next ("click Bake, bottom
+left"). The game model gets that as the front of its goal. The planner's
+instructions show in the playtest's list with 🧭.
+
+`{"level":"vision","model":"lumine2-en-q8","planner":"qwen-small","goal":"...","seconds":60}`
+
+Both models are asked on `BMO_VISION_URL` with `BMO_VISION_KEY`, so the key
+must allow both. The game waits while either one thinks.
+
 ## Two ways to serve the model
 
 | `BMO_VISION_SERVER` | What | History |

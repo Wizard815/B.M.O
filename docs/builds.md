@@ -71,6 +71,10 @@ UE_LOG(LogTemp, Display, TEXT("[bmo] {\"bmo\":\"death\",\"who\":\"player\"}"));
 The line must start with `[bmo] `, or come right after Unreal's own prefix
 (`LogTemp: Display: [bmo] ...`).
 
+In a Godot release build, turn on **Flush stdout on print**
+(`application/run/flush_stdout_on_print` in `project.godot`). Without it,
+the lines stay in the game's buffer and B.M.O never gets them.
+
 ## What goes wrong
 
 - **"this build is for Windows"**: B.M.O runs Linux builds only. In Unity:

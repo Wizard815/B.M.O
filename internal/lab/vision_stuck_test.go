@@ -7,6 +7,8 @@ import (
 	"image/color"
 	"image/jpeg"
 	"testing"
+
+	"github.com/wizard815/bmo/internal/store"
 )
 
 func TestLab_VisionReplansWhenThePictureStaysTheSame(t *testing.T) {
@@ -42,5 +44,18 @@ func TestLab_VisionReplansWhenThePictureStaysTheSame(t *testing.T) {
 	c.replan()
 	if !c.forceThought() || len(c.turns) != 0 || len(c.past) != 1 {
 		t.Fatalf("replan: turns=%d past=%d", len(c.turns), len(c.past))
+	}
+}
+
+func TestLab_VisionCountsTheGamesDeathLines(t *testing.T) {
+	l := &live{lockstep: true}
+	m := &Manager{active: map[string]*live{"r": l}}
+	tt := &tester{m: m, id: "r"}
+	m.gameLines("r", l, []store.LogLine{
+		{Text: `[bmo] {"bmo":"death","who":"hero 1"}`},
+		{Text: `said "[bmo] {"bmo":"death"}" in chat`},
+	})
+	if n := tt.gameDeaths(); n != 1 {
+		t.Fatalf("deaths = %d, want 1", n)
 	}
 }

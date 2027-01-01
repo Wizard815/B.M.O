@@ -1044,15 +1044,21 @@ class Bot extends RefCounted:
 		tree.paused = false
 		var did: Array = []
 		var end := {"why": "", "ran": 0.0}
+		# A slow game (software rendering) gives little game time per wall
+		# second. The turn ends at this deadline with the game time it got, so
+		# the caller's time limit is never hit.
+		var until := Time.get_ticks_msec() + int(float(cfg.get("max_wall", 60.0)) * 1000.0)
 		for a in cfg.get("acts", []):
+			if Time.get_ticks_msec() >= until:
+				break
 			var before := _texts(_items())
 			await _act(a)
-			end = await _run(float(a.get("settle", 0.4)), 1.0, {})
+			end = await _run(float(a.get("settle", 0.4)), 1.0, {}, until)
 			did.append(_changes(before, _texts(_items())))
 			if end.why != "":
 				break
 		if end.why == "":
-			end = await _run(float(cfg.get("wait", 0.0)), float(cfg.get("speed", 1.0)), _button_set(_items()))
+			end = await _run(float(cfg.get("wait", 0.0)), float(cfg.get("speed", 1.0)), _button_set(_items()), until)
 		tree.paused = true
 		st.set_meta("gt", _vt)
 		var fr: String = await _frame()
@@ -1116,7 +1122,7 @@ class Bot extends RefCounted:
 
 	## Lets the game run. Stops early when the win or lose text shows, or when
 	## a button that wasn't in known comes up (a choice to make).
-	func _run(seconds: float, speed: float, known: Dictionary) -> Dictionary:
+	func _run(seconds: float, speed: float, known: Dictionary, until: int) -> Dictionary:
 		var scale0 := Engine.time_scale
 		var fps0 := Engine.max_fps
 		var fast := speed > 1.0 and seconds > 1.0
@@ -1127,7 +1133,7 @@ class Bot extends RefCounted:
 		var why := ""
 		var frame_s := 1.0 / 60.0
 		var last := Time.get_ticks_usec()
-		while ran < seconds:
+		while ran < seconds and Time.get_ticks_msec() < until:
 			await tree.process_frame
 			ran += tree.root.get_process_delta_time()
 			if fast:

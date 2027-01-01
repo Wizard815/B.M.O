@@ -40,6 +40,11 @@ const (
 	planNotes    = 1500 // characters of its own notes
 	planMinWidth = 960  // small windows are blown up to at least this
 	planSame     = 3    // the same click with no effect this often is refused
+	// A turn ends after planWall wall seconds even if the game got less time
+	// than asked (a slow one). The call's limit leaves room for the clicks in
+	// flight and the picture, under the runner's own 120 s.
+	planWall = 60
+	planCall = 110 * time.Second
 )
 
 // turnModes play in turns, not in 200 ms steps.
@@ -160,9 +165,8 @@ func (t *tester) planVision(model string) error {
 		if acts == nil {
 			acts = []map[string]any{}
 		}
-		limit := time.Duration(wait*1.5+float64(len(acts))*3+30) * time.Second
 		out, err := t.bot("pstep", map[string]any{"acts": acts, "wait": wait, "speed": speed, "width": width,
-			"min_width": planMinWidth, "win_text": t.req.WinText, "lose_text": t.req.LoseText}, "", limit)
+			"min_width": planMinWidth, "win_text": t.req.WinText, "lose_text": t.req.LoseText, "max_wall": planWall}, "", planCall)
 		if err != nil {
 			return s, err
 		}
@@ -448,7 +452,7 @@ func (p *planner) remember(at float64, words, refused []string, acts []map[strin
 	dud := 0
 	for i, w := range words {
 		if i >= len(s.Did) {
-			parts = append(parts, w+" (not done: the game changed first)")
+			parts = append(parts, w+" (not done: the turn ended first)")
 			continue
 		}
 		d := s.Did[i]

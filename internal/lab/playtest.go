@@ -62,8 +62,18 @@ type PlaytestRequest struct {
 	// vision: a game-playing model plays by sight.
 	Model string `json:"model"` // the model to ask, e.g. lumine2 (default: the first of BMO_VISION_MODELS)
 	Goal  string `json:"goal"`  // what the model should try to do, in plain words
-	Mode  string `json:"mode"`  // adaptive (thinks when it needs to, default) or instant (actions only)
-	Game  string `json:"game"`  // the game's name for the prompt (default: the project's name)
+	// Mode: adaptive (thinks when it needs to, default) or instant (actions
+	// only) for Lumine2 and GameScaling; plan (turns of clicks and waiting, for
+	// a general vision model) or watch (nobody plays: the control).
+	Mode string `json:"mode"`
+	// For plan and watch: the text the game shows when it is won or lost, how
+	// fast the game may run while waiting (1 to 8), and whether to ignore
+	// what the player learned in earlier tries.
+	WinText  string `json:"win_text,omitempty"`
+	LoseText string `json:"lose_text,omitempty"`
+	Speed    int    `json:"speed,omitempty"`
+	Fresh    bool   `json:"fresh,omitempty"`
+	Game     string `json:"game"` // the game's name for the prompt (default: the project's name)
 	// Start gets into the game first, one step a line: "wait 10",
 	// "click 50 62" (percent), "press Enter".
 	Start string `json:"start,omitempty"`
@@ -136,13 +146,27 @@ func checkPlaytest(r *PlaytestRequest) ([]todoStep, error) {
 		if req.Mode == "" {
 			req.Mode = "adaptive"
 		}
-		if req.Mode != "adaptive" && req.Mode != "instant" {
-			return nil, fmt.Errorf("mode must be adaptive or instant")
+		if req.Mode != "adaptive" && req.Mode != "instant" && !turnModes[req.Mode] {
+			return nil, fmt.Errorf("mode must be adaptive, instant, plan or watch")
+		}
+		if len(req.WinText) > 200 || len(req.LoseText) > 200 {
+			return nil, fmt.Errorf("win_text or lose_text is too long")
+		}
+		if req.Speed < 0 || req.Speed > 8 {
+			return nil, fmt.Errorf("speed must be from 1 to 8")
+		}
+		if turnModes[req.Mode] {
+			if req.Seconds == 0 {
+				req.Seconds = 600
+			}
+			if req.Seconds < 10 || req.Seconds > 7200 {
+				return nil, fmt.Errorf("seconds (of game time) must be from 10 to 7200 in plan or watch mode")
+			}
 		}
 		if req.Seconds == 0 {
 			req.Seconds = 30
 		}
-		if req.Seconds < 1 || req.Seconds > 300 {
+		if !turnModes[req.Mode] && (req.Seconds < 1 || req.Seconds > 300) {
 			return nil, fmt.Errorf("seconds (of game time) must be from 1 to 300 for a vision playtest")
 		}
 		if len(req.Goal) > 2000 || len(req.Model) > 200 || len(req.Game) > 200 {

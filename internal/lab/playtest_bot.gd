@@ -40,6 +40,10 @@ func execute(scene_tree: SceneTree) -> Variant:
 			out = await bot.vision_step()
 		"vstop":
 			out = await bot.vision_stop()
+		"pstep":
+			out = await bot.plan_step()
+		"pbeat":
+			out = await bot.plan_beat()
 		_:
 			out = {"error": "unknown job " + JOB}
 	out["notes"] = bot.notes
@@ -911,7 +915,9 @@ class Bot extends RefCounted:
 		tree.paused = false
 		var at: Array = cfg.get("at", [])
 		if at.size() == 2:
-			cursor = Vector2(clampf(float(at[0]), 0.0, 1.0), clampf(float(at[1]), 0.0, 1.0)) * vp
+			# at is a share of the picture, which has black bars when the
+			# game keeps its shape in a window of another shape.
+			cursor = tree.root.get_final_transform().affine_inverse() * (Vector2(clampf(float(at[0]), 0.0, 1.0), clampf(float(at[1]), 0.0, 1.0)) * Vector2(tree.root.get_texture().get_size()))
 			var am := InputEventMouseMotion.new()
 			am.position = tree.root.get_final_transform() * cursor
 			am.global_position = am.position
@@ -1002,7 +1008,9 @@ class Bot extends RefCounted:
 		ev.button_mask = _vmask(now)
 		Input.parse_input_event(ev)
 
-	## The current frame as a JPEG (base64), scaled down to cfg.width.
+	## The current frame as a JPEG (base64), scaled down to cfg.width. With
+	## cfg.min_width, a small window is blown up by whole steps, so tiny pixel
+	## text can be read.
 	func _frame() -> String:
 		await tree.process_frame
 		await tree.process_frame
@@ -1012,7 +1020,225 @@ class Bot extends RefCounted:
 		var width := int(cfg.get("width", 640))
 		if width > 0 and img.get_width() > width:
 			img.resize(width, maxi(1, int(img.get_height() * width / img.get_width())), Image.INTERPOLATE_BILINEAR)
-		return Marshalls.raw_to_base64(img.save_jpg_to_buffer(0.8))
+		var least := int(cfg.get("min_width", 0))
+		if least > 0 and img.get_width() < least:
+			var up := ceili(float(least) / img.get_width())
+			img.resize(img.get_width() * up, img.get_height() * up, Image.INTERPOLATE_NEAREST)
+		return Marshalls.raw_to_base64(img.save_jpg_to_buffer(0.9 if least > 0 else 0.8))
+
+	# ---------- vision playtest: turns for a planning model ----------
+	# The same pause as above, but a turn is a few clicks and then a wait of
+	# up to a minute of game time. Waiting can run faster than the wall clock;
+	# each drawn frame still covers at most MAX_FRAME seconds of game time, so
+	# the game plays out as it would for a person. Positions are shares of the
+	# picture, 0 to 1. The model gets what is on screen (texts, buttons and
+	# where they are), never values from inside the game.
+
+	const MAX_FRAME := 0.05
+
+	func plan_step() -> Dictionary:
+		var st := tree.root.get_node_or_null("BmoStepper")
+		if st == null:
+			return {"error": "the vision stepper is gone (did the game restart?)"}
+		_vt = float(st.get_meta("gt", 0.0))
+		tree.paused = false
+		var did: Array = []
+		var end := {"why": "", "ran": 0.0}
+		for a in cfg.get("acts", []):
+			var before := _texts(_items())
+			await _act(a)
+			end = await _run(float(a.get("settle", 0.4)), 1.0, {})
+			did.append(_changes(before, _texts(_items())))
+			if end.why != "":
+				break
+		if end.why == "":
+			end = await _run(float(cfg.get("wait", 0.0)), float(cfg.get("speed", 1.0)), _button_set(_items()))
+		tree.paused = true
+		st.set_meta("gt", _vt)
+		var fr: String = await _frame()
+		return {"frame": fr, "items": _items(), "did": did, "ran": end.ran, "why": end.why, "t": _vt}
+
+	## One frame of play. Games that watch the clock take a long pause for
+	## time away and give free progress for it; a beat now and then stops that.
+	func plan_beat() -> Dictionary:
+		if tree.root.get_node_or_null("BmoStepper") == null or not tree.paused:
+			return {"ok": false}
+		tree.paused = false
+		await tree.process_frame
+		await tree.process_frame
+		tree.paused = true
+		return {"ok": true}
+
+	func _act(a: Dictionary) -> void:
+		if str(a.get("key", "")) != "":
+			send(str(a.key), true)
+			await wait(0.08)
+			send(str(a.key), false)
+			return
+		var px := Vector2(tree.root.get_texture().get_size())
+		var win := Vector2(clampf(float(a.get("x", 0.5)), 0.0, 1.0), clampf(float(a.get("y", 0.5)), 0.0, 1.0)) * px
+		_mouse_to(win, 0)
+		await tree.process_frame
+		await tree.process_frame
+		if int(a.get("scroll", 0)) != 0:
+			for i in absi(int(a.scroll)):
+				_mouse_button(MOUSE_BUTTON_WHEEL_DOWN if int(a.scroll) > 0 else MOUSE_BUTTON_WHEEL_UP, win, true)
+				_mouse_button(MOUSE_BUTTON_WHEEL_DOWN if int(a.scroll) > 0 else MOUSE_BUTTON_WHEEL_UP, win, false)
+				await tree.process_frame
+			return
+		_mouse_button(MOUSE_BUTTON_LEFT, win, true)
+		await tree.process_frame
+		await tree.process_frame
+		if a.has("x2"):
+			var to := Vector2(clampf(float(a.x2), 0.0, 1.0), clampf(float(a.get("y2", 0.5)), 0.0, 1.0)) * px
+			for i in 8:
+				_mouse_to(win.lerp(to, (i + 1) / 8.0), MOUSE_BUTTON_MASK_LEFT)
+				await tree.process_frame
+			win = to
+		_mouse_button(MOUSE_BUTTON_LEFT, win, false)
+		await tree.process_frame
+
+	func _mouse_to(win: Vector2, mask: int) -> void:
+		var mm := InputEventMouseMotion.new()
+		mm.position = win
+		mm.global_position = win
+		mm.button_mask = mask
+		Input.parse_input_event(mm)
+
+	func _mouse_button(b: int, win: Vector2, down: bool) -> void:
+		var ev := InputEventMouseButton.new()
+		ev.button_index = b
+		ev.position = win
+		ev.global_position = win
+		ev.pressed = down
+		ev.button_mask = MOUSE_BUTTON_MASK_LEFT if down and b == MOUSE_BUTTON_LEFT else 0
+		Input.parse_input_event(ev)
+
+	## Lets the game run. Stops early when the win or lose text shows, or when
+	## a button that wasn't in known comes up (a choice to make).
+	func _run(seconds: float, speed: float, known: Dictionary) -> Dictionary:
+		var scale0 := Engine.time_scale
+		var fps0 := Engine.max_fps
+		var fast := speed > 1.0 and seconds > 1.0
+		if fast:
+			Engine.max_fps = 0
+		var ran := 0.0
+		var next := 0.25
+		var why := ""
+		var frame_s := 1.0 / 60.0
+		var last := Time.get_ticks_usec()
+		while ran < seconds:
+			await tree.process_frame
+			ran += tree.root.get_process_delta_time()
+			if fast:
+				var now := Time.get_ticks_usec()
+				frame_s = lerpf(frame_s, (now - last) / 1000000.0, 0.1)
+				last = now
+				Engine.time_scale = scale0 * clampf(MAX_FRAME / maxf(frame_s, 0.0001), 1.0, speed)
+			if ran >= next:
+				next = ran + 0.5
+				why = _ended()
+				if why == "" and not known.is_empty() and ran > 1.0:
+					for b in _button_set(_items()):
+						if not known.has(b):
+							why = "new"
+				if why != "":
+					break
+		if why == "":
+			why = _ended()
+		if fast:
+			Engine.time_scale = scale0
+			Engine.max_fps = fps0
+		_vt += ran
+		return {"why": why, "ran": ran}
+
+	func _ended() -> String:
+		for k in ["win", "lose"]:
+			var t := str(cfg.get(k + "_text", ""))
+			if t != "" and see(t):
+				return k
+		return ""
+
+	## Texts and buttons a player can see now, in drawing order, with their
+	## place as shares of the picture. Anything scrolled out of view or under
+	## a box that takes the mouse is left out.
+	func _items() -> Array:
+		var px := Vector2(tree.root.get_texture().get_size())
+		if px.x < 1.0 or px.y < 1.0:
+			return []
+		var found: Array = []
+		var blocks: Array = []
+		var order := 0
+		for n in _all(tree.root):
+			if not (n is Control) or not n.is_visible_in_tree():
+				continue
+			order += 1
+			var r := _seen_rect(n, Rect2(Vector2.ZERO, px))
+			if r.size.x < 2.0 or r.size.y < 2.0:
+				continue
+			if n.mouse_filter == Control.MOUSE_FILTER_STOP:
+				blocks.append([order, r, n])
+			var kind := ""
+			if n is BaseButton:
+				kind = "button"
+			elif n is Slider:
+				kind = "slider"
+			elif n is LineEdit or n is TextEdit:
+				kind = "field"
+			elif n is Label or n is RichTextLabel:
+				kind = "text"
+			if kind == "" or n.modulate.a < 0.1:
+				continue
+			var text: String = n.get_parsed_text() if n is RichTextLabel else _text(n)
+			text = " ".join(text.split("\n", false)).strip_edges().left(160)
+			var tip: String = str(n.tooltip_text).split("\n")[0].left(80)
+			if text == "" and (kind == "text" or tip == ""):
+				if kind == "text":
+					continue
+				text = str(n.name) if not str(n.name).begins_with("@") else "(picture)"
+			found.append([order, n, {"kind": kind, "text": text, "tip": tip,
+				"x": r.position.x / px.x, "y": r.position.y / px.y, "w": r.size.x / px.x, "h": r.size.y / px.y,
+				"off": kind == "button" and n.disabled, "on": kind == "button" and n.toggle_mode and n.button_pressed}, r.get_center()])
+		var out: Array = []
+		for f in found:
+			var under := false
+			for b in blocks:
+				if b[0] > f[0] and b[1].has_point(f[3]) and not f[1].is_ancestor_of(b[2]):
+					under = true
+					break
+			if not under:
+				out.append(f[2])
+			if out.size() >= 90:
+				break
+		return out
+
+	func _seen_rect(c: Control, screen: Rect2) -> Rect2:
+		var xf := tree.root.get_final_transform()
+		var r: Rect2 = (xf * (c.get_global_transform_with_canvas() * Rect2(Vector2.ZERO, c.size))).intersection(screen)
+		var p := c.get_parent()
+		while p is Control:
+			if p.clip_contents:
+				r = r.intersection(xf * (p.get_global_transform_with_canvas() * Rect2(Vector2.ZERO, p.size)))
+			p = p.get_parent()
+		return r
+
+	func _texts(items: Array) -> Dictionary:
+		var out := {}
+		for i in items:
+			out[i.text + (" (off)" if i.off else "") + (" (chosen)" if i.on else "")] = true
+		return out
+
+	## Buttons by their words; numbers in them change all the time.
+	func _button_set(items: Array) -> Dictionary:
+		var re := RegEx.create_from_string("[0-9.,%+-]+")
+		var out := {"": true}
+		for i in items:
+			if i.kind == "button" and not i.off:
+				out[re.sub(i.text, "#", true)] = true
+		return out
+
+	func _changes(a: Dictionary, b: Dictionary) -> Dictionary:
+		return {"new": b.keys().filter(func(k): return not a.has(k)).slice(0, 8), "gone": a.keys().filter(func(k): return not b.has(k)).slice(0, 8)}
 
 	func run_user(src: String) -> Dictionary:
 		var s: GDScript

@@ -233,6 +233,10 @@ type StartRequest struct {
 	// a link to a .zip or .tar.gz, an upload ("upload:<id>"), or "repo" when
 	// the repo holds the export. Exe picks the program; Args are added to
 	// its command line (docs/builds.md).
+	// A Godot project that is in no repo: an uploaded .zip or .tar.gz of its
+	// folder ("upload:<id>" from POST /api/builds).
+	Project string `json:"project"`
+
 	Build string   `json:"build"`
 	Exe   string   `json:"exe"`
 	Args  []string `json:"args"`
@@ -279,6 +283,7 @@ type live struct {
 	lockstep   bool                  // a vision playtest is pausing the game, under Manager.mu
 	challenges map[string]*Challenge // the game's try/done/fail counts, under Manager.mu
 
+	project    string // an uploaded project, "upload:<id>"
 	build, exe string // build runs: where the build comes from, its program
 	args       []string
 
@@ -373,6 +378,14 @@ func (m *Manager) Start(req StartRequest) (store.Run, error) {
 	if err := m.checkBuild(req); err != nil {
 		return store.Run{}, err
 	}
+	if req.Project != "" {
+		if req.Repo != "" || req.Build != "" {
+			return store.Run{}, fmt.Errorf("give one of repo, build or project")
+		}
+		if _, err := m.uploadPath(req.Project); err != nil {
+			return store.Run{}, err
+		}
+	}
 	mode, order, cpuNode, err := m.resolveGPU(req)
 	if err != nil {
 		return store.Run{}, err
@@ -435,7 +448,7 @@ func (m *Manager) Start(req StartRequest) (store.Run, error) {
 	if r.Label == "" {
 		r.Label = labelFor(req)
 	}
-	l := &live{cancel: cancel, cpus: cpus, memMB: memMB, onReady: req.Playtest, build: req.Build, exe: req.Exe, args: req.Args}
+	l := &live{cancel: cancel, cpus: cpus, memMB: memMB, onReady: req.Playtest, project: req.Project, build: req.Build, exe: req.Exe, args: req.Args}
 	m.active[r.ID] = l
 	m.mu.Unlock()
 	if err := m.db.PutRun(r); err != nil {
@@ -491,6 +504,9 @@ func hostLoad() (float64, bool) {
 }
 
 func labelFor(req StartRequest) string {
+	if req.Project != "" {
+		return "uploaded project"
+	}
 	if uploadID.MatchString(req.Build) {
 		return "uploaded build"
 	}
@@ -563,6 +579,15 @@ func (m *Manager) launch(ctx context.Context, r store.Run, l *live) {
 			return
 		}
 		src = buildRoot(src)
+	case l.project != "":
+		m.update(r.ID, func(x *store.Run) { x.Phase = "unpacking the project" })
+		src = m.srcDir(r.ID)
+		cleanup = src
+		if err := m.fetchBuild(ctx, l.project, src); err != nil {
+			_ = os.RemoveAll(src)
+			fail(err)
+			return
+		}
 	case r.Repo != "":
 		m.update(r.ID, func(x *store.Run) { x.Phase = "cloning" })
 		src = m.srcDir(r.ID)

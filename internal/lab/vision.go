@@ -481,8 +481,14 @@ func (t *tester) vision() error {
 			model = list[0]
 		}
 	}
-	if model == "" {
+	if model == "" && t.req.Mode != "watch" {
 		return fmt.Errorf("pick a model for the vision playtest (BMO_VISION_MODELS, or model in the request)")
+	}
+	if turnModes[t.req.Mode] {
+		if t.build {
+			return fmt.Errorf("mode %s needs a Godot project: B.M.O reads the buttons and the win text from it", t.req.Mode)
+		}
+		return t.planVision(model)
 	}
 	width := cfg.VisionWidth
 	if width <= 0 {

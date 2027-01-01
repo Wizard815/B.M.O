@@ -212,8 +212,10 @@ opinion, not a verdict.
 - **Deaths from game events look slow**: the game's `[bmo] spawn` and
   `death` lines are timed on the wall clock, and lockstep stretches it. The
   bot's own death count (in the playtest's numbers) is in game time.
-- **Exported builds show deaths as unknown.** B.M.O plays them from
-  outside and cannot see a death.
+- **Exported builds show deaths as unknown** unless the game prints
+  `[bmo] {"bmo":"death","who":"player"}` when a hero dies. B.M.O plays them
+  from outside and cannot see a death. The reviewer gets the reported
+  deaths as facts.
 - **3D games with a captured mouse**: B.M.O sends relative mouse motion, so
   mouse look works, but the cursor B.M.O clicks with is its own.
 - **It's a 9B model**: it plays well in games like the ones it was trained

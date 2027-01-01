@@ -274,6 +274,7 @@ type live struct {
 	spawned map[string]time.Time // when each character last spawned (game events), under Manager.mu
 	goalAt  time.Time            // when the game last reported reaching a goal without a win, under Manager.mu
 	wonAt   time.Time            // when the game last reported a win, under Manager.mu
+	deaths  int                  // death lines the game printed, under Manager.mu
 	onReady *PlaytestRequest     // playtest to start once the run is ready
 
 	lockstep   bool                  // a vision playtest is pausing the game, under Manager.mu

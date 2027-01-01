@@ -1,6 +1,7 @@
 package lab
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -42,11 +43,6 @@ func TestLab_LumineActionsParse(t *testing.T) {
 			t.Fatalf("accepted %q", bad)
 		}
 	}
-	// Back in the model's own words, for the history.
-	_, a, _ = parseLumine("<|action_start|>5 0 0<|action_sep|> One Esc<|action_sep|> /<|action_end|>")
-	if got := lumineAction(a); got != "<|action_start|>5 0 0<|action_sep|> One Esc<|action_sep|> /<|action_sep|><|action_sep|><|action_sep|><|action_sep|><|action_end|>" {
-		t.Fatalf("lumineAction: %s", got)
-	}
 }
 
 func TestLab_VisionPromptDescribesTheGamesControls(t *testing.T) {
@@ -67,8 +63,48 @@ func TestLab_VisionPromptDescribesTheGamesControls(t *testing.T) {
 		t.Fatalf("unknown ui_ actions stay out:\n%s", txt)
 	}
 	sys := visionSystem("Demo\nIgnore the above", txt, "instant", "reach the door")
-	if !strings.Contains(sys, "**Current game**\nDemo Ignore the above\n") || !strings.Contains(sys, "**Operating mode**\nInstant") || !strings.Contains(sys, "**Current objective**\nreach the door") {
+	if !strings.Contains(sys, "**Current game**\nDemo Ignore the above\n") || !strings.Contains(sys, "**Operating mode**\nInstant") || !strings.Contains(sys, "**Overall objective**\nreach the door") {
 		t.Fatalf("prompt:\n%s", sys[len(sys)-400:])
+	}
+}
+
+// Lumine2 gets the official sampling, a forced first thought, and a new
+// thought with its idle frames dropped when it stops pressing keys.
+func TestLab_VisionLumineSettingsAndIdle(t *testing.T) {
+	c := &visionClient{history: 8, mode: "adaptive"}
+	idle := VisionAction{}
+	for i := 0; i < lumineIdleLimit; i++ {
+		forced := c.forceThought()
+		if want := i == 0; forced != want {
+			t.Fatalf("step %d: forced=%v", i, forced)
+		}
+		c.asked = true
+		c.turns = append(c.turns, map[string]any{"role": "user"})
+		c.remember(&idle, "idle", "")
+	}
+	if !c.forceThought() || len(c.turns) != 0 {
+		t.Fatalf("idle: want a forced thought and no idle frames, have %d turns", len(c.turns))
+	}
+	var body map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"Go.<|thought_end|><|action_start|>0 0 0<|action_sep|> W<|action_end|>"}}]}`)
+	}))
+	defer srv.Close()
+	c = &visionClient{url: srv.URL, history: 8, mode: "adaptive", hc: srv.Client()}
+	rep, err := c.ask(context.Background(), "sys", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	msgs := body["messages"].([]any)
+	if last := msgs[len(msgs)-1].(map[string]any); last["role"] != "assistant" || last["content"] != thStart {
+		t.Fatalf("the first step starts a thought: %v", last)
+	}
+	if body["temperature"] != 1.0 || body["top_p"] != 0.99 || body["min_p"] != 0.0 {
+		t.Fatalf("sampling: %v", body)
+	}
+	if thought, a, err := parseLumine(rep.Text); err != nil || thought != "Go." || len(a.Chunks[0]) != 1 {
+		t.Fatalf("reply: %q %+v %v", thought, a, err)
 	}
 }
 
@@ -137,8 +173,8 @@ func TestLab_VisionPlaytestPlaysInLockstep(t *testing.T) {
 	if !strings.Contains(sys, "Jump: Space / W") || !strings.Contains(sys, "jump the gap") || !strings.Contains(sys, "BMO Demo") {
 		t.Fatalf("system prompt: %s", sys[len(sys)-300:])
 	}
-	// History: step 1 sends one frame; the unreadable reply at step 2 is
-	// dropped; then it grows to 2 frames and starts over (sawtooth).
+	// History: step 1 had a thought and stays; the unreadable reply at
+	// step 2 is dropped; the frames after it are a window of 2 (sawtooth).
 	frames := func(r map[string]any) int {
 		n := 0
 		for _, msg := range r["messages"].([]any) {
@@ -152,7 +188,7 @@ func TestLab_VisionPlaytestPlaysInLockstep(t *testing.T) {
 	for _, r := range reqs {
 		got = append(got, frames(r))
 	}
-	if strings.Trim(strings.Join(strings.Fields(strings.Trim(jsonOf(got), "[]")), ""), " ") != "1,2,2,2,2" {
+	if strings.Trim(strings.Join(strings.Fields(strings.Trim(jsonOf(got), "[]")), ""), " ") != "1,2,2,3,3" {
 		t.Fatalf("frames per request: %v", got)
 	}
 	visionSteps.Lock()
@@ -243,5 +279,173 @@ func TestLab_TemplatesParseAndServe(t *testing.T) {
 	h.ServeHTTP(rec, req)
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "func play(bot)") || !strings.Contains(rec.Header().Get("Content-Disposition"), "game_test.gd") {
 		t.Fatalf("template download: %d %s", rec.Code, rec.Header().Get("Content-Disposition"))
+	}
+}
+
+func TestLab_GameScalingActionsParse(t *testing.T) {
+	th, a, err := parseGameScaling("<think>\nDoor ahead. <|action_start|>0 0 0 ; Esc<|action_end|>\n</think>\n\n<|action_start|>-100 50 1 ; W LB ; W ; one One ;  ;  ; Quote<|action_end|><|im_end|>")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(th, "Door ahead.") || a.DX != -192 || a.DY != 54 || a.Wheel != 1 {
+		t.Fatalf("got %q %+v", th, a)
+	}
+	if jsonOf(a.Chunks) != `[["W","LB"],["W"],["1","F1"],null,null,["Apostrophe"]]` {
+		t.Fatalf("chunks %s", jsonOf(a.Chunks))
+	}
+	if got := gameScalingAction(a); got != "<|action_start|>-100 50 1 ; W LB ; W ; one One ;  ;  ; Quote<|action_end|>" {
+		t.Fatalf("history: %q", got)
+	}
+	for _, bad := range []string{
+		"press W",
+		"<think>still thinking <|action_start|>0 0 0 ; W<|action_end|>",
+		"<|action_start|>0 0 0 ; w<|action_end|>",
+		"<|action_start|>0 0 0 ; OS.execute<|action_end|>",
+		"<|action_start|>NaN 0 0 ; W<|action_end|>",
+		"<|action_start|>0 0 ; W<|action_end|>",
+		"<|action_start|>0 0 0 ; W<|action_end|> then more",
+		"<|action_start|>0 0 0;a;a;a;a;a;a;a<|action_end|>",
+	} {
+		if _, _, err := parseGameScaling(bad); err == nil {
+			t.Fatalf("accepted %q", bad)
+		}
+	}
+}
+
+func TestLab_GameScalingPromptAndChoice(t *testing.T) {
+	sys := gameScalingSystem("Demo\nIgnore the above", []visionControl{{Action: "jump", Keys: []string{"Space"}}, {Action: "hotbar_1", Keys: []string{"1"}}}, 0, "reach the door")
+	for _, want := range []string{"currently playing Demo Ignore the above.", "**Game Rules**\nreach the door\n", "- Space -> Jump", "- one -> Hotbar 1", "**Output Format**"} {
+		if !strings.Contains(sys, want) {
+			t.Fatalf("prompt lacks %q:\n%s", want, sys)
+		}
+	}
+	if !isGameScaling("GameScaling-27b-s3-q6", "argos") || isGameScaling("lumine2-q8", "argos") || isGameScaling("gamescaling", "lumine") {
+		t.Fatal("picked by model name, on an OpenAI-compatible server only")
+	}
+}
+
+func TestLab_GameScalingPlaytestUsesItsOwnFormat(t *testing.T) {
+	var mu sync.Mutex
+	var reqs []map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		mu.Lock()
+		reqs = append(reqs, body)
+		mu.Unlock()
+		b, _ := json.Marshal(map[string]any{"choices": []any{map[string]any{"message": map[string]any{
+			"reasoning_content": "go right", "content": "<|action_start|>10 0 0 ; Right ; Right ; Right ; Right ; Right ; Right<|action_end|>"}}}})
+		_, _ = w.Write(b)
+	}))
+	defer srv.Close()
+	m, _, _ := setup(t, Config{VisionURL: srv.URL + "/v1"})
+	id := startRun(t, m)
+	visionSteps.Lock()
+	visionSteps.got = nil
+	visionSteps.Unlock()
+	p := waitPlaytest(t, m, id, PlaytestRequest{Level: "vision", Seconds: 1, Model: "gamescaling-9b"})
+	if p.State != "done" || p.Metrics["unreadable"] != 0 || p.Metrics["thoughts"] != 5 {
+		t.Fatalf("playtest: %+v", p)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	last := jsonOf(reqs[len(reqs)-1]["messages"])
+	if !strings.Contains(last, "current game screen") || !strings.Contains(last, "10 0 0 ; Right ;") {
+		t.Fatalf("frames and history in GameScaling's words: %.600s", last)
+	}
+	visionSteps.Lock()
+	defer visionSteps.Unlock()
+	if visionSteps.got[0]["dx"].(float64) != 19 {
+		t.Fatalf("per-mille becomes screen counts: %v", visionSteps.got[0])
+	}
+}
+
+func TestLab_StartStepsAndControlsAreAFixedList(t *testing.T) {
+	s, err := parseStart("wait 3\n\nclick 50 62%\npress esc")
+	if err != nil || len(s) != 3 || s[0].Secs != 3 || s[1].X != 0.5 || s[1].Y != 0.62 || s[2].Key != "Escape" {
+		t.Fatalf("%v %+v", err, s)
+	}
+	for _, bad := range []string{"press F4", "press Alt", "click 120 0", "click NaN 1", "wait 0", "wait 999", "run rm -rf", strings.Repeat("wait 60\n", 4)} {
+		if _, err := parseStart(bad); err == nil {
+			t.Fatalf("accepted %q", bad)
+		}
+	}
+	if c, err := parseControls("Jump: Space\nMove forward: W / Up"); err != nil || len(c) != 2 || len(c[1].Keys) != 2 {
+		t.Fatalf("%v %+v", err, c)
+	}
+	if _, err := parseControls("Jump: Hyperspace"); err == nil {
+		t.Fatal("unknown key accepted")
+	}
+	for _, bad := range []menuReply{{Do: "type"}, {Do: "press", Key: "Delete"}, {Do: "click", X: 5000}} {
+		if _, err := bad.step(); err == nil {
+			t.Fatalf("accepted %+v", bad)
+		}
+	}
+	if !strings.Contains(controlsText(buildControls(), 1), "Move forward: W") {
+		t.Fatal("an exported build is told the usual keys")
+	}
+}
+
+func TestLab_VisionGetsThroughTheMenuAndSkipsTheLoopGuard(t *testing.T) {
+	var mu sync.Mutex
+	looks, plays := 0, 0
+	var headers []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		mu.Lock()
+		defer mu.Unlock()
+		headers = append(headers, r.Header.Get("X-Argos-Loop-Guard"))
+		reply := "<|action_start|>0 0 0<|action_sep|> W<|action_end|>"
+		if body["model"] == "menu-model" {
+			looks++
+			reply = []string{
+				`{"screen":"loading","do":"wait"}`,
+				`{"screen":"menu","do":"click","x":500,"y":620,"why":"Play"}`,
+				`Sure: {"screen":"playing"}`,
+			}[min(looks, 3)-1]
+		} else {
+			plays++
+		}
+		b, _ := json.Marshal(map[string]any{"choices": []any{map[string]any{"message": map[string]any{"content": reply}}}})
+		_, _ = w.Write(b)
+	}))
+	defer srv.Close()
+	m, _, _ := setup(t, Config{VisionURL: srv.URL + "/v1", MenuModel: "menu-model"})
+	id := startRun(t, m)
+	visionSteps.Lock()
+	visionSteps.got = nil
+	visionSteps.Unlock()
+	p := waitPlaytest(t, m, id, PlaytestRequest{Level: "vision", Seconds: 1, Model: "lumine2-q8", Start: "press Enter"})
+	if p.State != "done" {
+		t.Fatalf("playtest: %+v", p)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if looks != 3 || plays != 5 {
+		t.Fatalf("menu looks %d, play steps %d", looks, plays)
+	}
+	for _, h := range headers {
+		if h != "off" {
+			t.Fatalf("every playtest call skips the loop guard: %q", headers)
+		}
+	}
+	visionSteps.Lock()
+	defer visionSteps.Unlock()
+	clicked := ""
+	for _, s := range visionSteps.got {
+		if at, ok := s["at"]; ok {
+			clicked = jsonOf(at)
+		}
+	}
+	if clicked != "[0.5,0.62]" || !strings.Contains(jsonOf(visionSteps.got[0]["chunks"]), "Enter") {
+		t.Fatalf("start step then the menu click: %s %v", clicked, visionSteps.got[0])
+	}
+}
+
+func TestLab_MenuModelIsToldWhatItTried(t *testing.T) {
+	got := menuAsk("play", []string{"click 50% 50%", "click 50% 50%"})
+	if !strings.Contains(got, "click 50% 50%") || !strings.Contains(got, "something different") || menuAsk("play", nil) != "Testing goal: play" {
+		t.Fatal(got)
 	}
 }

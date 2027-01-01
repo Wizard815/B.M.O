@@ -177,21 +177,6 @@ func abs(n int) int {
 	return n
 }
 
-// lumineAction writes an action back in the model's own format, for the
-// history B.M.O sends to a server that doesn't keep it.
-func lumineAction(a VisionAction) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "%s%d %d %d", tStart, a.DX, a.DY, a.Wheel)
-	for _, c := range a.Chunks {
-		b.WriteString(tSep)
-		for _, k := range c {
-			b.WriteString(" " + godotToLumine[strings.ToLower(k)])
-		}
-	}
-	b.WriteString(tEnd)
-	return b.String()
-}
-
 // visionControl is one of the game's input actions with its keys (Godot
 // key names), from the game's InputMap.
 type visionControl struct {
@@ -209,18 +194,39 @@ var builtinActionWords = map[string]string{
 // a prompt per game.
 func controlsText(cs []visionControl, buttons int) string {
 	var lines []string
+	for _, c := range controlBindings(cs, godotToLumine) {
+		lines = append(lines, c.what+": "+strings.Join(c.keys, " / "))
+	}
+	if buttons > 0 {
+		lines = append(lines, "Press buttons on screen: move the mouse onto them (dx, dy) and click LB")
+	}
+	if len(lines) == 0 {
+		return "No controls are set up in the game's input map; try the arrow keys, WASD, Space, Enter and the mouse."
+	}
+	return strings.Join(lines, "\n")
+}
+
+type controlBinding struct {
+	what string
+	keys []string
+}
+
+// controlBindings lists what each input action does and its keys, in the
+// words of one model (names maps Godot key names to the model's).
+func controlBindings(cs []visionControl, names map[string]string) []controlBinding {
+	var out []controlBinding
 	add := func(what string, keys []string) {
-		var names []string
+		var got []string
 		seen := map[string]bool{}
 		for _, k := range keys {
-			n := godotToLumine[strings.ToLower(strings.TrimSpace(k))]
+			n := names[strings.ToLower(strings.TrimSpace(k))]
 			if n != "" && !seen[n] {
 				seen[n] = true
-				names = append(names, n)
+				got = append(got, n)
 			}
 		}
-		if len(names) > 0 {
-			lines = append(lines, what+": "+strings.Join(names, " / "))
+		if len(got) > 0 {
+			out = append(out, controlBinding{what, got})
 		}
 	}
 	var game, ui []visionControl
@@ -241,13 +247,7 @@ func controlsText(cs []visionControl, buttons int) string {
 	for _, c := range ui {
 		add(builtinActionWords[c.Action], c.Keys)
 	}
-	if buttons > 0 {
-		lines = append(lines, "Press buttons on screen: move the mouse onto them (dx, dy) and click LB")
-	}
-	if len(lines) == 0 {
-		return "No controls are set up in the game's input map; try the arrow keys, WASD, Space, Enter and the mouse."
-	}
-	return strings.Join(lines, "\n")
+	return out
 }
 
 // visionSystem fills the prompt template.
@@ -257,7 +257,11 @@ func visionSystem(game, controls, mode, goal string) string {
 		m = "Instant"
 	}
 	r := strings.NewReplacer("<game>", oneLine(game, 120), "<controls>", controls, "<thinking_mode>", m, "<instruction>", oneLine(goal, 600))
-	return r.Replace(visionPrompt)
+	out := r.Replace(visionPrompt)
+	if mode != "instant" {
+		out = strings.TrimRight(out, "\n") + strings.Replace(lumineEnding, "<history_rounds>", strconv.Itoa(lumineRounds), 1)
+	}
+	return out
 }
 
 func oneLine(s string, n int) string {
@@ -270,6 +274,10 @@ type visionClient struct {
 	history                       int
 	hc                            *http.Client
 	turns                         []map[string]any // past user/assistant turns (argos server)
+	past                          []map[string]any // Lumine2: turns that had a thought
+	asked                         bool             // Lumine2: at least one step was asked
+	sinceThought, idle            int              // Lumine2: steps since a thought, steps with nothing pressed
+	gs                            bool             // GameScaling's format (vision_gamescaling.go)
 }
 
 type visionReply struct {
@@ -279,15 +287,30 @@ type visionReply struct {
 
 func (c *visionClient) ask(ctx context.Context, system, frame string) (visionReply, error) {
 	img := map[string]any{"type": "image_url", "image_url": map[string]any{"url": "data:image/jpeg;base64," + frame}}
-	user := map[string]any{"role": "user", "content": []any{img}}
+	content := []any{img}
+	if c.gs {
+		content = []any{map[string]any{"type": "text", "text": gsUserText}, img}
+	}
+	user := map[string]any{"role": "user", "content": content}
+	force := c.forceThought()
+	c.asked = true
 	msgs := []any{map[string]any{"role": "system", "content": system}}
 	if c.server != "lumine" {
+		for _, t := range c.past {
+			msgs = append(msgs, t)
+		}
 		for _, t := range c.turns {
 			msgs = append(msgs, t)
 		}
 	}
 	msgs = append(msgs, user)
+	if force { // the reply carries on from here
+		msgs = append(msgs, map[string]any{"role": "assistant", "content": thStart})
+	}
 	maxTok := 512
+	if c.gs {
+		maxTok = 1024 // GameScaling thinks at more length
+	}
 	if c.mode == "instant" {
 		maxTok = 96
 	}
@@ -295,9 +318,15 @@ func (c *visionClient) ask(ctx context.Context, system, frame string) (visionRep
 	if c.mode == "instant" {
 		body["action_only"] = true
 	}
-	if c.server != "lumine" {
+	if c.gs {
+		// Off = the template's empty think block, the model's action-only mode.
+		delete(body, "action_only")
+		body["chat_template_kwargs"] = map[string]any{"enable_thinking": c.mode != "instant"}
+	} else if c.server != "lumine" {
 		// Lumine2 has its own thought tokens; keep Qwen's <think> out.
 		body["chat_template_kwargs"] = map[string]any{"enable_thinking": false}
+		// The official server's sampling; top_k and min_p off.
+		body["temperature"], body["top_p"], body["top_k"], body["min_p"] = 1.0, 0.99, 0, 0.0
 	}
 	b, _ := json.Marshal(body)
 	req, err := http.NewRequestWithContext(ctx, "POST", strings.TrimRight(c.url, "/")+"/chat/completions", bytes.NewReader(b))
@@ -306,6 +335,9 @@ func (c *visionClient) ask(ctx context.Context, system, frame string) (visionRep
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Argos-Priority", "low")
+	// A paused game sends near-identical requests; Argos would call that a
+	// loop. The step, time and stuck limits here stop a real one.
+	req.Header.Set("X-Argos-Loop-Guard", "off")
 	if c.key != "" {
 		req.Header.Set("Authorization", "Bearer "+c.key)
 	}
@@ -335,11 +367,21 @@ func (c *visionClient) ask(ctx context.Context, system, frame string) (visionRep
 	text := out.Choices[0].Message.Content
 	if r := strings.TrimSpace(out.Choices[0].Message.ReasoningContent); r != "" {
 		switch {
+		case c.gs && !strings.Contains(r, tStart):
+			text = r + "</think>" + text
+		case c.gs:
+			// Nothing but reasoning_content: llama-server filed it all there.
+			if !strings.Contains(text, tStart) {
+				text = r + text
+			}
 		case !strings.Contains(text, tStart) && strings.Contains(r, tStart):
 			text = r + text
 		case !strings.Contains(text, thStart) && !strings.Contains(r, tStart):
 			text = thStart + r + thEnd + text
 		}
+	}
+	if force && !strings.Contains(text, thStart) {
+		text = thStart + text
 	}
 	if c.server != "lumine" {
 		c.turns = append(c.turns, user)
@@ -349,7 +391,7 @@ func (c *visionClient) ask(ctx context.Context, system, frame string) (visionRep
 
 // remember adds the action the game ran to the history, and starts over
 // (keeping the newest frame) when the history is full: the sawtooth reset.
-func (c *visionClient) remember(a *VisionAction) {
+func (c *visionClient) remember(a *VisionAction, reply, thought string) {
 	if c.server == "lumine" || len(c.turns) == 0 {
 		return
 	}
@@ -357,13 +399,17 @@ func (c *visionClient) remember(a *VisionAction) {
 		c.turns = c.turns[:len(c.turns)-1] // an unreadable reply: drop its frame
 		return
 	}
-	c.turns = append(c.turns, map[string]any{"role": "assistant", "content": lumineAction(*a)})
+	if !c.gs {
+		c.rememberLumine(*a, strings.TrimSpace(strings.ReplaceAll(reply, "<|im_end|>", "")), thought)
+		return
+	}
+	c.turns = append(c.turns, map[string]any{"role": "assistant", "content": gameScalingAction(*a)})
 	if len(c.turns)/2 >= c.history {
 		c.turns = append([]map[string]any(nil), c.turns[len(c.turns)-2:]...)
 	}
 }
 
-func (c *visionClient) reset() { c.turns = nil }
+func (c *visionClient) reset() { c.turns, c.past, c.idle, c.asked = nil, nil, 0, false }
 
 func scrubKey(s, key string) string {
 	if key == "" {
@@ -441,6 +487,9 @@ func (t *tester) vision() error {
 	width := cfg.VisionWidth
 	if width <= 0 {
 		width = 640
+		if !isGameScaling(model, cfg.VisionServer) {
+			width = lumineWidth
+		}
 	}
 	hist := cfg.VisionHistory
 	if hist <= 0 {
@@ -487,9 +536,21 @@ func (t *tester) vision() error {
 	if strings.TrimSpace(goal) == "" {
 		goal = "Play this game like a new player: find out what to do, explore, and try to make progress."
 	}
+	if given, _ := parseControls(t.req.Controls); len(given) > 0 {
+		st.Controls = given
+	} else if len(st.Controls) == 0 {
+		st.Controls = buildControls()
+		st.Buttons = max(st.Buttons, 1)
+	}
 	system := visionSystem(game, controlsText(st.Controls, st.Buttons), t.req.Mode, goal)
 	c := &visionClient{url: cfg.VisionURL, key: cfg.VisionKey, server: cfg.VisionServer, model: model, mode: t.req.Mode, history: hist,
 		hc: &http.Client{Timeout: 5 * time.Minute}}
+	parse := parseLumine
+	if c.gs = isGameScaling(model, cfg.VisionServer); c.gs {
+		parse = parseGameScaling
+		system = gameScalingSystem(game, st.Controls, st.Buttons, goal)
+		c.history = min(c.history, gsHistory)
+	}
 	t.did("Playing by sight with %s (%s, %s server), %d s of game time in 200 ms steps; the game waits while the model looks", model, map[bool]string{true: "instant", false: "adaptive thinking"}[t.req.Mode == "instant"], orDefault(cfg.VisionServer, "argos"), t.req.Seconds)
 
 	steps := t.req.Seconds * 5
@@ -499,21 +560,46 @@ func (t *tester) vision() error {
 	}
 	deadline := time.Now().Add(time.Duration(maxWall) * time.Minute)
 	frame := st.Frame
-	rec := playRecord{Game: game, Goal: goal, Model: model}
-	if frame != "" {
-		rec.Frames = append(rec.Frames, frame)
+	stop := ""
+	steps0, _ := parseStart(t.req.Start)
+	for _, s := range steps0 {
+		t.did("Start step: %s", s.text())
+		f, err := t.menuStep(s, width)
+		if err != nil {
+			stop = "stopped: " + clip(err.Error(), 200)
+			break
+		}
+		if f != "" {
+			frame = f
+		}
 	}
-	mid := ""
+	menu := cfg.MenuModel != "" && frame != ""
+	if menu && stop == "" {
+		frame, stop = t.getIntoGame(frame, goal, width, menuTurns)
+		c.reset()
+	}
+	unstuck, quiet := 0, 0
+	var view sameView
+	replans := 0
+	rec := playRecord{Game: game, Goal: goal, Model: model}
+	// Screenshots for the write-up: the first, then evenly through the play.
+	keep := func(f string, at float64) {
+		if f != "" && t.m.cfg.ReportModel != "" {
+			rec.Frames = append(rec.Frames, smallJPEG(f, 640))
+			rec.FrameAt = append(rec.FrameAt, round1(at))
+		}
+	}
+	keep(frame, 0)
+	every := max(1, steps/(writeupFrames-1))
 	met0 := map[string]any{}
 	var took []float64
 	bad, badRun, thoughts, deaths := 0, 0, 0, 0
 	same, lastFrame := 0, ""
 	started := time.Now()
 	done := 0
-	stop := ""
 	pressed := map[string]int{}
 	idle := 0
-	for i := 0; i < steps; i++ {
+	for i := 0; i < steps && stop == ""; i++ {
 		if time.Now().After(deadline) {
 			stop = fmt.Sprintf("stopped at the %d-minute limit (BMO_VISION_MAX_MINUTES)", maxWall)
 			break
@@ -529,7 +615,7 @@ func (t *tester) vision() error {
 			break
 		}
 		took = append(took, rep.Took.Seconds())
-		thought, act, perr := parseLumine(rep.Text)
+		thought, act, perr := parse(rep.Text)
 		if thought != "" {
 			rec.Thoughts = append(rec.Thoughts, fmt.Sprintf("%.1f s: %s", float64(i)/5, clip(oneLine(thought, 300), 300)))
 			thoughts++
@@ -540,7 +626,7 @@ func (t *tester) vision() error {
 		if perr != nil {
 			bad++
 			badRun++
-			c.remember(nil)
+			c.remember(nil, "", "")
 			if bad == 1 {
 				t.did("✗ unreadable action from the model (%v): %s", perr, clip(oneLine(rep.Text, 160), 160))
 			}
@@ -549,14 +635,14 @@ func (t *tester) vision() error {
 				badRun = 0
 			}
 			if bad >= 20 && bad*2 > i+1 {
-				t.note("other", fmt.Sprintf("vision playtest: %s gave %d unreadable actions in %d steps; check that the server keeps special tokens (llama-server -sp) and that the model is Lumine2", model, bad, i+1), "", 0)
+				t.note("other", fmt.Sprintf("vision playtest: %s gave %d unreadable actions in %d steps; check that the server keeps special tokens (llama-server -sp) and that the model is Lumine2 or GameScaling", model, bad, i+1), "", 0)
 				stop = "stopped: too many unreadable actions"
 				break
 			}
 			act = VisionAction{} // let the game run 200 ms with nothing pressed
 		} else {
 			badRun = 0
-			c.remember(&act)
+			c.remember(&act, rep.Text, thought)
 		}
 		chunks := make([]any, 6)
 		acted := act.DX != 0 || act.DY != 0 || act.Wheel != 0
@@ -611,9 +697,33 @@ func (t *tester) vision() error {
 				same = 0
 			}
 			lastFrame, frame = o.Frame, o.Frame
-			if i == steps/2 {
-				mid = o.Frame
+			if (i+1)%every == 0 && len(rec.Frames) < writeupFrames-1 {
+				keep(o.Frame, float64(i+1)/5)
 			}
+		}
+		if o.Frame != "" && view.stuck(o.Frame) {
+			c.replan()
+			if replans++; replans <= 5 {
+				t.did("The picture has not changed for %d s; the model looks again", stuckLook/5)
+			}
+		}
+		if acted && same == 0 {
+			quiet = 0
+		} else {
+			quiet++
+		}
+		if menu && quiet >= stuckSteps {
+			quiet = 0
+			if unstuck++; unstuck > maxUnstick {
+				t.note("glitch", fmt.Sprintf("stuck: nothing happened for %d s of play, %d times (%s)", stuckSteps/5, unstuck, model), "", t.shot("vision"))
+				stop = "stopped: stuck"
+				break
+			}
+			t.did("Nothing has happened for %d s; asking the menu model", stuckSteps/5)
+			if frame, stop = t.getIntoGame(frame, goal, width, 5); stop != "" {
+				break
+			}
+			c.reset()
 		}
 		if same == 50 { // 10 s of game time, the picture never changed
 			t.note("glitch", fmt.Sprintf("the screen didn't change for 10 s while the model played (%s); stuck or soft-locked?", model), "", t.shot("vision"))
@@ -634,13 +744,16 @@ func (t *tester) vision() error {
 	for k, v := range map[string]any{"model": model, "steps": done, "game_seconds": round1(float64(done) / 5), "unreadable": bad, "thoughts": thoughts, "deaths": deaths} {
 		met[k] = v
 	}
+	if t.build {
+		delete(met, "deaths") // played from outside: B.M.O can't see a death
+	}
 	if len(took) > 0 {
 		met["model_median_s"], met["model_p90_s"] = round1(pct(took, .5)), round1(pct(took, .9))
 	}
 	t.m.mu.Lock()
 	t.p.Metrics = met
 	t.m.mu.Unlock()
-	met["idle_steps"] = idle
+	met["idle_steps"], met["replans"] = idle, replans
 	if stop != "" {
 		t.did("%s", stop)
 	}
@@ -667,12 +780,7 @@ func (t *tester) vision() error {
 	}
 	t.did("Played %.1f s of game time in %d steps; the model took %.1f s a step (median)", float64(done)/5, done, pct(took, .5))
 	rec.Seconds, rec.Steps, rec.Idle, rec.Stop = float64(done)/5, done, idle, stop
-	if mid != "" {
-		rec.Frames = append(rec.Frames, mid)
-	}
-	if lastFrame != "" && lastFrame != mid {
-		rec.Frames = append(rec.Frames, lastFrame)
-	}
+	keep(lastFrame, rec.Seconds) // how it ended
 	t.writeUp(rec)
 	return nil
 }

@@ -51,10 +51,32 @@ then every model the server offers, Lumine ones first.
 ### Lumine2 on Argos (MI50)
 
 Use the GGUF from [AtomicChat/Lumine2-GGUF](https://huggingface.co/AtomicChat/Lumine2-GGUF)
-with its `mmproj-Lumine2.gguf`. The MI50's HBM2 (about 1 TB/s) is what
-makes the per-step token output quick; the frame prefill is the slow part,
-so keep `BMO_VISION_WIDTH` at 640 (about a quarter of the image tokens of
-720p).
+with its `mmproj-Lumine2.gguf`, or
+[mradermacher/Lumine2-EN-GGUF](https://huggingface.co/mradermacher/Lumine2-EN-GGUF)
+to get thoughts in English.
+
+B.M.O copies the official server on llama.cpp. You do not set these:
+
+- Frames are 1280 pixels wide, the size the model learned from.
+- Temperature 1.0 and top-p 0.99. At llama.cpp's defaults the model picks
+  "press nothing" again and again.
+- Turns with a thought stay in the history. The other frames are a window of
+  `BMO_VISION_HISTORY`.
+- A thought is forced on the first step, every 6 s of game time, and after
+  1 s with nothing pressed.
+
+Both model families: when the picture barely changes for 3 s of game time
+(for example the hero walks into a wall), B.M.O drops the recent actions from
+the history. The model then looks again. Lumine2 thinks first.
+
+You must set one thing in llama-server:
+
+- **Use a chat template without the `<think>` block.** The template in the
+  GGUF puts an empty `<think></think>` before each reply. Lumine2 never saw
+  that block, and it then stops playing well. Take the template from
+  llama-server's `/props`, remove every mention of `<think>` and `</think>` (the
+  `<think>` blocks alone are not enough), and pass the file with
+  `--chat-template-file`. Check the result with `/apply-template`.
 
 Two Argos models, so a person can pick speed or quality:
 
@@ -67,16 +89,14 @@ The llama-server line for each (paths as in Argos's models folder):
 
 ```sh
 llama-server -m /models/Lumine2-Q8_0.gguf --mmproj /models/mmproj-Lumine2.gguf \
-  -ngl 99 -c 16384 -fa on -sp --temp 0.6 --jinja
+  -ngl 99 -c 32768 -fa on -sp --jinja --chat-template-file /models/lumine2.jinja
 ```
 
 - **`-sp` (`--special`) is required.** Lumine2 answers with special tokens
   (`<|action_start|>`, `<|action_sep|>`, ...). Without `-sp`, llama-server
   drops them and every action is unreadable; B.M.O stops after 20 of them
   and says so.
-- `-c 16384` holds 8 frames at 640 px with room for thoughts.
-- Lumine2 (this GGUF) usually thinks in Chinese. Lumine2-EN thinks in
-  English; when a GGUF of it exists, add it the same way as a third model.
+- `-c 32768` holds 8 frames at 1280 px, 4 thought turns and the reply.
 
 Then point B.M.O at Argos:
 
@@ -122,10 +142,45 @@ models. It can also start with the run: `"playtest": {"level": "vision"}`.
 | `BMO_VISION_KEY` | | Bearer key for it |
 | `BMO_VISION_SERVER` | `argos` | `argos` or `lumine` (above) |
 | `BMO_VISION_MODELS` | | Models offered first; the first is the default |
-| `BMO_VISION_WIDTH` | `640` | Frame width sent to the model |
+| `BMO_VISION_WIDTH` | `0` | Frame width sent to the model. 0 is 1280 for Lumine2 and 640 for GameScaling |
 | `BMO_VISION_HISTORY` | `8` | Frames of history on an `argos` server |
 | `BMO_VISION_MAX_MINUTES` | `30` | Wall-clock limit for one vision playtest |
 | `BMO_REPORT_MODEL` | (off) | Chat model for the write-up below (old name `BMO_VISION_REPORT_MODEL` still works); see [plans.md](plans.md) |
+
+## GameScaling: the bigger model
+
+[GameScaling](https://github.com/THUSI-Lab/GameScaling) (Apache-2.0) is a
+second family that plays by sight, in 0.8B, 2B, 9B and 27B sizes on
+Qwen3.5. A model whose name has `gamescaling` in it gets its prompt and
+action format; nothing else to set. It works on the `argos` server only.
+
+GGUF: [mradermacher/GameScaling-27B-S3-GGUF](https://huggingface.co/mradermacher/GameScaling-27B-S3-GGUF),
+`Q6_K` (22 GB) with the f16 mmproj fits one 32 GB MI50. Name the Argos model
+for example `gamescaling-27b-s3-q6`, with the same llama-server flags as
+Lumine2 above, and add it to `BMO_VISION_MODELS`.
+
+It learned from far less gameplay than Lumine2 (1,600 h against 8,788 h),
+so bigger may not play better. Tried only with a stand-in server, not yet
+with the real model on llama.cpp: check the first run's unreadable count.
+
+## Getting into the game
+
+The players learned gameplay, not loading screens or menus. Two ways in:
+
+- **Start steps** (`start`), one a line: `wait 10`, `click 50 62` (percent
+  across and down), `press Enter`. Use them for a known menu.
+- **A menu model** (`BMO_MENU_MODEL`, any vision chat model on Argos). Before
+  play it looks at the screen and picks wait, one click or one key, until it
+  says the game is being played. If nothing happens for 5 s of play it looks
+  again, at most 3 times, then the playtest stops as stuck. It can't type, so
+  it stops at a password screen.
+
+An exported build has no input map B.M.O can read, so the player is told the
+usual PC keys. Give the real ones with `controls` (`Jump: Space`, one a line).
+
+Every playtest model call sends `X-Argos-Loop-Guard: off`: a paused game
+sends near-identical requests, and Argos would call that a loop. The step,
+time and stuck limits here stop a real one. Other apps keep the guard.
 
 ## The write-up
 
@@ -157,6 +212,8 @@ opinion, not a verdict.
 - **Deaths from game events look slow**: the game's `[bmo] spawn` and
   `death` lines are timed on the wall clock, and lockstep stretches it. The
   bot's own death count (in the playtest's numbers) is in game time.
+- **Exported builds show deaths as unknown.** B.M.O plays them from
+  outside and cannot see a death.
 - **3D games with a captured mouse**: B.M.O sends relative mouse motion, so
   mouse look works, but the cursor B.M.O clicks with is its own.
 - **It's a 9B model**: it plays well in games like the ones it was trained

@@ -64,6 +64,12 @@ type PlaytestRequest struct {
 	Goal  string `json:"goal"`  // what the model should try to do, in plain words
 	Mode  string `json:"mode"`  // adaptive (thinks when it needs to, default) or instant (actions only)
 	Game  string `json:"game"`  // the game's name for the prompt (default: the project's name)
+	// Start gets into the game first, one step a line: "wait 10",
+	// "click 50 62" (percent), "press Enter".
+	Start string `json:"start,omitempty"`
+	// Controls, one "Jump: Space" a line, when B.M.O can't read the game's
+	// input map (an exported build).
+	Controls string `json:"controls,omitempty"`
 	// NoReport skips the write-up by BMO_VISION_REPORT_MODEL after a vision playtest.
 	NoReport bool `json:"no_report"`
 
@@ -144,6 +150,15 @@ func checkPlaytest(r *PlaytestRequest) ([]todoStep, error) {
 		}
 		if strings.ContainsAny(req.Model, "\r\n") {
 			return nil, fmt.Errorf("model must be one line")
+		}
+		if len(req.Start) > 4000 || len(req.Controls) > 4000 {
+			return nil, fmt.Errorf("start or controls is too long")
+		}
+		if _, err := parseStart(req.Start); err != nil {
+			return nil, err
+		}
+		if _, err := parseControls(req.Controls); err != nil {
+			return nil, err
 		}
 		return nil, nil
 	}

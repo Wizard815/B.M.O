@@ -101,7 +101,7 @@ type Config struct {
 	VisionKey        string   // sent as a bearer token to VisionURL only
 	VisionServer     string   // argos (B.M.O keeps the frame history) or lumine (the official server keeps it)
 	VisionModels     []string // offered first in the model picker; the first is the default
-	VisionWidth      int      // frame width sent to the model (default 640)
+	VisionWidth      int      // frame width sent to the model (0 = 1280 for Lumine2, 640 else)
 	VisionHistory    int      // frames of history sent each step on an argos server (default 8)
 	VisionMaxMinutes int      // wall-clock limit for one vision playtest (default 30)
 
@@ -113,6 +113,9 @@ type Config struct {
 	// ReportModel writes up every playtest (levels 1, 2, 3 and 5)
 	// afterwards; "" = no write-ups.
 	ReportModel string
+	// MenuModel is a general vision model that gets a vision playtest past
+	// loading screens and menus, and looks again when it is stuck; "" = off.
+	MenuModel string
 	// HelperModel suggests to-do lists from what B.M.O sees (default ReportModel).
 	HelperModel string
 	// WatchModel picks the next test after a plan run, from a fixed

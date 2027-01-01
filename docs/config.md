@@ -42,6 +42,7 @@ All settings are environment variables, usually in `.env`.
 | `BMO_DIE_FAST` | `15s` | A death sooner than this after spawning is noted as "died too fast" ([playtest.md](playtest.md)) |
 | `BMO_VISION_URL` | empty (off) | The vision playtest's model server (`/v1`, e.g. Argos). See [vision.md](vision.md) for `BMO_VISION_KEY`, `BMO_VISION_SERVER`, `BMO_VISION_MODELS`, `BMO_VISION_WIDTH`, `BMO_VISION_HISTORY`, `BMO_VISION_MAX_MINUTES` |
 | `BMO_MODEL_URL`, `BMO_MODEL_KEY` | `BMO_VISION_URL` and its key | Where chat models are asked (Argos's `/v1`) |
+| `BMO_MENU_MODEL` | empty (off) | Vision model that gets a vision playtest past loading screens and menus ([vision.md](vision.md)) |
 | `BMO_REPORT_MODEL` | empty (off) | Writes up every playtest; old name `BMO_VISION_REPORT_MODEL` ([plans.md](plans.md)) |
 | `BMO_HELPER_MODEL` | the report model | Writes to-do lists from what B.M.O sees |
 | `BMO_WATCH_MODEL` | the report model | Picks one follow-up after a plan run (empty = code rules only) |

@@ -12,6 +12,7 @@ All settings are environment variables, usually in `.env`.
 | `BMO_DATA` | `/data` | Database and screenshots |
 | `BMO_WORKSHOP_URL` | empty | Workshop's address. Set, runs go there and B.M.O uses no Docker of its own ([workshop.md](workshop.md)) |
 | `BMO_WORKSHOP_KEY` | (required with Workshop) | The key Workshop has as `WORKSHOP_KEY_BMO` |
+| `BMO_SWEEP` | on | `off` = at start, don't close the Workshop runs left under this key. For a second, temporary copy that shares the live one's key ([station.md](station.md)) |
 | `BMO_GPU_ORDER` | `p4,mi50` | GPUs to ask Workshop for, first choice first: a kind or `machine/kind` (`codebox/mi50`). `none` = CPU runs only ([gpu.md](gpu.md)) |
 | `BMO_CPU_NODE` | empty | Machine for CPU runs, passed to Workshop as `cpu_node`; empty = Workshop's default |
 | `BMO_GPU_SETTLE` | `20s` | A game runs this long before B.M.O judges whether it needs a GPU |

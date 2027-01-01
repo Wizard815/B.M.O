@@ -311,6 +311,19 @@ func TestLab_WorkshopSweepsLeftOverRuns(t *testing.T) {
 	}
 }
 
+func TestLab_NoSweepLeavesRunsAlone(t *testing.T) {
+	f := newFakeWorkshop(t)
+	f.leftOver = "old1"
+	m, _ := workshopSetup(t, f)
+	m.cfg.NoSweep = true
+	m.Recover(t.Context())
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.cancelled) != 0 {
+		t.Fatalf("cancelled %v, want nothing", f.cancelled)
+	}
+}
+
 func TestLab_WorkshopCopiesProjectInPieces(t *testing.T) {
 	f := newFakeWorkshop(t)
 	f.state = "ready"

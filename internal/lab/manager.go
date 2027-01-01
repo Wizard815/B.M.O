@@ -42,6 +42,7 @@ type Config struct {
 	PublicURL   string
 	Token       string // full access: MCP, API, dashboard
 	ReadToken   string // read-only API access, for Overseer
+	NoSweep     bool   // leave Workshop's runs alone at start: a second copy shares the live one's key
 	Open        bool   // no token at all (demo only)
 	DockerHost  string
 	RunHost     string // host name the Lab uses to reach a run's published ports
@@ -315,7 +316,9 @@ func NewManager(cfg Config, db *store.Store, dk Docker) *Manager {
 // Recover ends runs that were live when B.M.O last stopped and removes
 // their containers.
 func (m *Manager) Recover(ctx context.Context) {
-	m.host.Sweep(ctx)
+	if !m.cfg.NoSweep {
+		m.host.Sweep(ctx)
+	}
 	runs, _ := m.db.ListRuns(1000)
 	for _, r := range runs {
 		if !r.Active() {
